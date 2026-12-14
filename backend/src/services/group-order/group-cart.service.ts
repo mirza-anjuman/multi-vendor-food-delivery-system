@@ -1109,13 +1109,21 @@ export async function recoverGroupCart(
     }
 
     // 2c. Otherwise if payment window elapsed with unpaid shares -> EXPIRE & refund paid shares
+    // Guard against active finalizingLockAt so expiry cannot race an in-flight Order creation.
     if (group.paymentDeadlineAt && group.paymentDeadlineAt <= now) {
+      const staleThreshold = new Date(
+        now.getTime() - GROUP_ORDER.FINALIZING_LOCK_STALE_MS,
+      );
       const expired = await GroupCart.findOneAndUpdate(
         {
           _id: group._id,
           status: GroupCartStatus.AWAITING_PAYMENT,
           paymentDeadlineAt: { $lte: now },
           orderId: null,
+          $or: [
+            { finalizingLockAt: null },
+            { finalizingLockAt: { $lt: staleThreshold } },
+          ],
         },
         {
           $set: {
@@ -2838,6 +2846,9 @@ export async function cancelGroupCart(
   }
 
   const cancelReason = reason?.trim() || "Cancelled by host";
+  const staleThreshold = new Date(
+    Date.now() - GROUP_ORDER.FINALIZING_LOCK_STALE_MS,
+  );
   const cancelled = await GroupCart.findOneAndUpdate(
     {
       _id: fresh._id,
@@ -2849,6 +2860,11 @@ export async function cancelGroupCart(
           GroupCartStatus.AWAITING_PAYMENT,
         ],
       },
+      orderId: null,
+      $or: [
+        { finalizingLockAt: null },
+        { finalizingLockAt: { $lt: staleThreshold } },
+      ],
     },
     {
       $set: {

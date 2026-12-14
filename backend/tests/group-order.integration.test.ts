@@ -1031,3 +1031,266 @@ test("Crash 2b (Post-PLACED): Crash AFTER GroupCart flipped to PLACED, BEFORE Pa
   const report = await checkGroupOrderIntegrity();
   assert.equal(report.ok, true, JSON.stringify(report.violations));
 });
+
+// ── 5. Repeated Concurrent Final-Share-Payment vs. Expiry Sweep Stress Test ──
+
+test("Concurrent stress (15x): final share payment racing expiry sweep always ends as either 1 PLACED order or EXPIRED with every paid share refunded", async () => {
+  const ITERATIONS = 15;
+  let placedOutcomes = 0;
+  let expiredOutcomes = 0;
+
+  for (let iter = 0; iter < ITERATIONS; iter++) {
+    const group = await createGroupCart({ host, restaurantId: restaurantId.toString() });
+    await joinGroupCart(group.inviteCode, guest1);
+    await addItemToGroupCart({
+      inviteCode: group.inviteCode,
+      user: host,
+      menuItemId: itemBiryaniId.toString(),
+      quantity: 1,
+    });
+    await addItemToGroupCart({
+      inviteCode: group.inviteCode,
+      user: guest1,
+      menuItemId: itemBurgerId.toString(),
+      quantity: 1,
+    });
+    await lockGroupCart(group.inviteCode, host);
+
+    const started = await startGroupCheckout({
+      inviteCode: group.inviteCode,
+      host,
+      deliveryAddress: SYLHET_ADDR,
+      paymentMode: "split_bill",
+    });
+
+    const hostShare = started.shares.find(
+      (s) => s.participantUserId.toString() === host._id.toString(),
+    )!;
+    const guestShare = started.shares.find(
+      (s) => s.participantUserId.toString() === guest1._id.toString(),
+    )!;
+
+    // Host completes payment first
+    await payShareFully(group.inviteCode, hostShare._id.toString(), host);
+
+    // Guest prepares payment session & completes OTP/provider execution right on the expiry boundary
+    const guestSess = await initiateGroupSharePayment({
+      inviteCode: group.inviteCode,
+      shareId: guestShare._id.toString(),
+      payer: guest1,
+      method: "bkash",
+      walletDetails: { walletNumber: "01712345678" },
+    });
+    const dbSess = (await PaymentSession.findOne({ sessionId: guestSess.sessionId }))!;
+    await paymentProvider.verifyOtp(guestSess.sessionId, dbSess.otp!);
+    const exec = await paymentProvider.processPayment({
+      sessionId: guestSess.sessionId,
+      otp: dbSess.otp!,
+    });
+
+    // Alternate boundary timing across iterations (slightly past, exact, or right at deadline)
+    // so both winner orders (payment wins vs. sweep wins) are genuinely exercised under contention.
+    const offsetMs = iter % 3 === 0 ? -5 : iter % 3 === 1 ? 0 : 10;
+    await GroupCart.updateOne(
+      { _id: group._id },
+      { $set: { paymentDeadlineAt: new Date(Date.now() + offsetMs) } },
+    );
+
+    const payPromise = handleGroupSharePaymentSucceeded({
+      groupCartId: dbSess.groupCartId!,
+      groupShareId: dbSess.groupShareId!,
+      payerUserId: guest1._id,
+      paymentMethod: dbSess.method,
+      transactionId: exec.transactionId,
+      amount: exec.amount,
+    });
+    const sweepPromise = runGroupOrderSweep();
+
+    await Promise.all([payPromise, sweepPromise]);
+    // Run one post-race recovery sweep to settle any trailing async refund/reconcile
+    await runGroupOrderSweep();
+
+    const finalGroup = (await GroupCart.findById(group._id))!;
+    const finalOrders = await Order.find({ groupCartId: group._id });
+    const finalShares = await GroupPaymentShare.find({ groupCartId: group._id });
+    const finalTxns = await PaymentTransaction.find({ groupCartId: group._id });
+
+    if (finalGroup.status === GroupCartStatus.PLACED) {
+      placedOutcomes++;
+      assert.equal(finalOrders.length, 1, `Iter ${iter}: PLACED must have exactly 1 Order`);
+      for (const s of finalShares) {
+        if (s.totalPaisa > 0) {
+          assert.equal(s.status, GroupShareStatus.PAID, `Iter ${iter}: PLACED share must be PAID`);
+        }
+      }
+      assert.equal(finalTxns.filter((t) => t.status === "success").length, 2);
+    } else {
+      expiredOutcomes++;
+      assert.ok(
+        finalGroup.status === GroupCartStatus.EXPIRED ||
+          finalGroup.status === GroupCartStatus.CANCELLED,
+        `Iter ${iter}: unexpected terminal status ${finalGroup.status}`,
+      );
+      assert.equal(finalOrders.length, 0, `Iter ${iter}: EXPIRED/CANCELLED must have 0 Orders`);
+      for (const s of finalShares) {
+        assert.notEqual(s.status, GroupShareStatus.PAID, `Iter ${iter}: no PAID unrefunded share allowed`);
+      }
+      for (const t of finalTxns) {
+        assert.equal(t.status, "refunded", `Iter ${iter}: every txn must be refunded`);
+        assert.equal(t.refundedAmount, t.amount);
+      }
+    }
+  }
+
+  assert.equal(placedOutcomes + expiredOutcomes, ITERATIONS);
+  assert.ok(expiredOutcomes > 0, "Expected at least one expiry-won race outcome");
+
+  const report = await checkGroupOrderIntegrity();
+  assert.equal(report.ok, true, JSON.stringify(report.violations));
+  assert.equal(report.checkedGroups, ITERATIONS);
+  assert.equal(report.checkedShares, ITERATIONS * 2);
+  assert.equal(report.checkedOrders, placedOutcomes);
+});
+
+// ── 6. Negative-Proof Integrity Tests: Corrupt Each of the 7 Invariants ──
+
+test("Integrity checker negative proofs: flags every single one of the 7 corrupted invariants", async () => {
+  // Build a clean baseline with 1 PLACED Split-Bill group (2 shares, 1 order) + 1 OPEN group
+  const placedGroup = await createGroupCart({ host, restaurantId: restaurantId.toString() });
+  await joinGroupCart(placedGroup.inviteCode, guest1);
+  await addItemToGroupCart({
+    inviteCode: placedGroup.inviteCode,
+    user: host,
+    menuItemId: itemBiryaniId.toString(),
+    quantity: 1,
+  });
+  await addItemToGroupCart({
+    inviteCode: placedGroup.inviteCode,
+    user: guest1,
+    menuItemId: itemBurgerId.toString(),
+    quantity: 1,
+  });
+  await lockGroupCart(placedGroup.inviteCode, host);
+  const started = await startGroupCheckout({
+    inviteCode: placedGroup.inviteCode,
+    host,
+    deliveryAddress: SYLHET_ADDR,
+    paymentMode: "split_bill",
+  });
+  for (const s of started.shares) {
+    await payShareFully(placedGroup.inviteCode, s._id.toString(), host);
+  }
+  const openGroup = await createGroupCart({ host, restaurantId: restaurantId.toString() });
+
+  // Clean baseline verification & counts
+  const cleanReport = await checkGroupOrderIntegrity();
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport.violations));
+  assert.equal(cleanReport.checkedGroups, 2);
+  assert.equal(cleanReport.checkedShares, 2);
+  assert.equal(cleanReport.checkedOrders, 1);
+
+  const share0 = (await GroupPaymentShare.findOne({ groupCartId: placedGroup._id }))!;
+  const placedOrder = (await Order.findOne({ groupCartId: placedGroup._id }))!;
+
+  // Invariant 1: SHARES_SUM_MISMATCH
+  const origTotalPaisa = share0.totalPaisa;
+  await GroupPaymentShare.updateOne({ _id: share0._id }, { $set: { totalPaisa: origTotalPaisa + 1 } });
+  let rep = await checkGroupOrderIntegrity();
+  assert.ok(rep.violations.some((v) => v.code === "SHARES_SUM_MISMATCH"), "Expected SHARES_SUM_MISMATCH");
+  await GroupPaymentShare.updateOne({ _id: share0._id }, { $set: { totalPaisa: origTotalPaisa } });
+
+  // Invariant 2: PLACED_WITHOUT_EXACTLY_ONE_ORDER
+  await GroupCart.updateOne({ _id: placedGroup._id }, { $unset: { orderId: "" } });
+  rep = await checkGroupOrderIntegrity();
+  assert.ok(
+    rep.violations.some((v) => v.code === "PLACED_WITHOUT_EXACTLY_ONE_ORDER"),
+    "Expected PLACED_WITHOUT_EXACTLY_ONE_ORDER",
+  );
+  await GroupCart.updateOne({ _id: placedGroup._id }, { $set: { orderId: placedOrder._id } });
+
+  // Invariant 3: ORDER_RELEASED_WITH_UNPAID_SHARE
+  await GroupPaymentShare.updateOne({ _id: share0._id }, { $set: { status: GroupShareStatus.UNPAID } });
+  rep = await checkGroupOrderIntegrity();
+  assert.ok(
+    rep.violations.some((v) => v.code === "ORDER_RELEASED_WITH_UNPAID_SHARE"),
+    "Expected ORDER_RELEASED_WITH_UNPAID_SHARE",
+  );
+  await GroupPaymentShare.updateOne({ _id: share0._id }, { $set: { status: GroupShareStatus.PAID } });
+
+  // Invariant 4: TERMINAL_GROUP_WITH_UNREFUNDED_PAYMENT
+  await GroupCart.updateOne({ _id: placedGroup._id }, { $set: { status: GroupCartStatus.EXPIRED } });
+  rep = await checkGroupOrderIntegrity();
+  assert.ok(
+    rep.violations.some((v) => v.code === "TERMINAL_GROUP_WITH_UNREFUNDED_PAYMENT"),
+    "Expected TERMINAL_GROUP_WITH_UNREFUNDED_PAYMENT",
+  );
+  await GroupCart.updateOne({ _id: placedGroup._id }, { $set: { status: GroupCartStatus.PLACED } });
+
+  // Invariant 5: DUPLICATE_SHARE_PAYMENT (2 unrefunded successful transactions on one share)
+  const dupTxn = await PaymentTransaction.create({
+    transactionId: `TXN-DUP-${Date.now()}`,
+    groupCartId: placedGroup._id,
+    groupShareId: share0._id,
+    payerId: host._id,
+    payerRole: "customer",
+    purpose: "group_order_payment",
+    amount: fromPaisa(share0.totalPaisa),
+    currency: "BDT",
+    paymentMethod: "bkash",
+    status: "success",
+    gatewayRef: "GW-DUP",
+  });
+  rep = await checkGroupOrderIntegrity();
+  assert.ok(rep.violations.some((v) => v.code === "DUPLICATE_SHARE_PAYMENT"), "Expected DUPLICATE_SHARE_PAYMENT");
+  await PaymentTransaction.deleteOne({ _id: dupTxn._id });
+
+  // Invariant 6: DUPLICATE_ACTIVE_INVITE_CODE (drop partial index briefly in test DB to insert corrupt duplicate, then restore)
+  await GroupCart.collection.dropIndex("unique_active_invite_code");
+  const dupGroup = await GroupCart.collection.insertOne({
+    inviteCode: openGroup.inviteCode,
+    hostId: host._id,
+    restaurantId,
+    restaurantName: "Sylhet Spice Kitchen",
+    status: GroupCartStatus.OPEN,
+    version: 1,
+    maxParticipants: 12,
+    paymentWindowSeconds: 900,
+    participants: [],
+    items: [],
+    couponConsumed: false,
+    couponReleased: false,
+    campaignsConsumed: false,
+    campaignsReleased: false,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  rep = await checkGroupOrderIntegrity();
+  assert.ok(
+    rep.violations.some((v) => v.code === "DUPLICATE_ACTIVE_INVITE_CODE"),
+    "Expected DUPLICATE_ACTIVE_INVITE_CODE",
+  );
+  await GroupCart.collection.deleteOne({ _id: dupGroup.insertedId });
+  await GroupCart.syncIndexes();
+
+  // Invariant 7: ORPHANED_REFERENCE (share pointing to a non-existent GroupCart)
+  const fakeGroupId = new Types.ObjectId();
+  const orphanShare = await GroupPaymentShare.create({
+    groupCartId: fakeGroupId,
+    participantUserId: guest2._id,
+    participantName: "Carol Guest",
+    itemsSubtotalPaisa: 10000,
+    discountPaisa: 0,
+    taxPaisa: 500,
+    deliveryFeePaisa: 1000,
+    tipPaisa: 0,
+    totalPaisa: 11500,
+    status: GroupShareStatus.UNPAID,
+  });
+  rep = await checkGroupOrderIntegrity();
+  assert.ok(rep.violations.some((v) => v.code === "ORPHANED_REFERENCE"), "Expected ORPHANED_REFERENCE");
+  await GroupPaymentShare.deleteOne({ _id: orphanShare._id });
+
+  // Final clean check back to 0 violations
+  const finalClean = await checkGroupOrderIntegrity();
+  assert.equal(finalClean.ok, true, JSON.stringify(finalClean.violations));
+});
