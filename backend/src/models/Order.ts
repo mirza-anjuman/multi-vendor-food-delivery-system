@@ -24,6 +24,12 @@ export enum PaymentStatus {
 
 // ── Types ──────────────────────────────────────────────────────
 
+export interface IOrderItemAttribution {
+  userId: Types.ObjectId;
+  name: string;
+  avatar?: string;
+}
+
 export interface IOrderItem {
   menuItemId: Types.ObjectId;
   name: string;
@@ -33,6 +39,7 @@ export interface IOrderItem {
   addons?: { addonId?: Types.ObjectId; name: string; price: number }[];
   specialInstructions?: string;
   itemTotal: number;
+  addedBy?: IOrderItemAttribution;
 }
 
 export interface IDeliveryAddress {
@@ -90,6 +97,11 @@ export interface IOrder {
   customerId: Types.ObjectId;
   restaurantId: Types.ObjectId;
   groupOrderId?: Types.ObjectId;
+  groupCartId?: Types.ObjectId;
+  groupInviteCode?: string;
+  groupPaymentMode?: 'host_pays' | 'split_bill';
+  participantIds?: Types.ObjectId[];
+  groupParticipants?: IOrderItemAttribution[];
   driverId?: Types.ObjectId;
   items: IOrderItem[];
   deliveryAddress: IDeliveryAddress;
@@ -169,6 +181,11 @@ const orderItemSchema = new Schema<IOrderItem>(
     ],
     specialInstructions: { type: String, maxlength: 300 },
     itemTotal: { type: Number, required: true, min: 0 },
+    addedBy: {
+      userId: { type: Schema.Types.ObjectId, ref: 'User' },
+      name: { type: String, trim: true },
+      avatar: { type: String, trim: true },
+    },
   },
   { _id: false },
 );
@@ -255,6 +272,33 @@ const orderSchema = new Schema<IOrder>(
       type: Schema.Types.ObjectId,
       ref: 'Order',
     },
+    groupCartId: {
+      type: Schema.Types.ObjectId,
+      ref: 'GroupCart',
+    },
+    groupInviteCode: {
+      type: String,
+      trim: true,
+    },
+    groupPaymentMode: {
+      type: String,
+      enum: ['host_pays', 'split_bill'],
+    },
+    participantIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+      default: undefined,
+    },
+    groupParticipants: {
+      type: [
+        {
+          userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          name: { type: String, required: true, trim: true },
+          avatar: { type: String, trim: true },
+        },
+      ],
+      default: undefined,
+      _id: false,
+    },
     items: {
       type: [orderItemSchema],
       required: true,
@@ -329,6 +373,8 @@ const orderSchema = new Schema<IOrder>(
 orderSchema.index({ customerId: 1, createdAt: -1 });
 orderSchema.index({ restaurantId: 1, status: 1 });
 orderSchema.index({ groupOrderId: 1 });
+orderSchema.index({ groupCartId: 1 }, { unique: true, sparse: true });
+orderSchema.index({ participantIds: 1, createdAt: -1 });
 
 const Order: Model<IOrder> = mongoose.model<IOrder>('Order', orderSchema);
 

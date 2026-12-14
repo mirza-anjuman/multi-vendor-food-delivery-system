@@ -21,7 +21,8 @@ export type PaymentPurpose =
   | 'order_payment'
   | 'wallet_topup'
   | 'cod_remittance'
-  | 'reservation_deposit';
+  | 'reservation_deposit'
+  | 'group_order_payment';
 
 export interface IPaymentSession {
   sessionId: string;
@@ -30,6 +31,8 @@ export interface IPaymentSession {
   userRole: string;
   orderId?: Types.ObjectId;
   reservationId?: Types.ObjectId;
+  groupCartId?: Types.ObjectId;
+  groupShareId?: Types.ObjectId;
   purpose: PaymentPurpose;
   amount: number;
   currency: string;
@@ -92,6 +95,16 @@ const paymentSessionSchema = new Schema<IPaymentSessionDocument>(
       ref: 'Reservation',
       index: true,
     },
+    groupCartId: {
+      type: Schema.Types.ObjectId,
+      ref: 'GroupCart',
+      index: true,
+    },
+    groupShareId: {
+      type: Schema.Types.ObjectId,
+      ref: 'GroupPaymentShare',
+      index: true,
+    },
     purpose: {
       type: String,
       enum: [
@@ -99,6 +112,7 @@ const paymentSessionSchema = new Schema<IPaymentSessionDocument>(
         'wallet_topup',
         'cod_remittance',
         'reservation_deposit',
+        'group_order_payment',
       ],
       default: 'order_payment',
     },

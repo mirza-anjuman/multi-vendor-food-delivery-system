@@ -117,10 +117,12 @@ initSocket(server);
 import { validateEmailConfig } from './services/email/email-config';
 import { emailWorker } from './services/email/email-worker';
 import { emailScheduler } from './services/email/email-scheduler';
+import { groupOrderScheduler } from './services/group-order/group-order-scheduler';
 
 validateEmailConfig();
 emailWorker.start(10000);
 emailScheduler.start(15 * 60 * 1000);
+groupOrderScheduler.start(5000);
 
 server.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);

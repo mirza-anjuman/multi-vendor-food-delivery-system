@@ -85,17 +85,33 @@ export const verifyGoogleAuthorizationCode = async (
 };
 
 export const normaliseNextPath = (raw: unknown): string => {
-  if (typeof raw !== 'string' || raw.length === 0) {
+  if (typeof raw !== 'string') {
     return '/';
   }
 
-  if (!raw.startsWith('/') || raw.startsWith('//')) {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 256) {
     return '/';
   }
 
-  if (raw.length > 256) {
+  // Must start with a single '/' and never contain protocol-relative '//',
+  // backslashes ('/\evil.com'), or control characters.
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
     return '/';
   }
 
-  return raw;
+  try {
+    const parsed = new URL(trimmed, 'https://local.invalid');
+    if (parsed.origin !== 'https://local.invalid') {
+      return '/';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/';
+  }
 };

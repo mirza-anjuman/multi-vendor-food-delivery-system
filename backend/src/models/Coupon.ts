@@ -19,7 +19,12 @@ export interface ICoupon {
   usageLimit: number;
   usedCount: number;
   perUserLimit: number;
-  usedBy: { userId: Types.ObjectId; usedAt: Date }[];
+  usedBy: {
+    userId: Types.ObjectId;
+    usedAt: Date;
+    orderId?: Types.ObjectId;
+    groupCartId?: Types.ObjectId;
+  }[];
   applicableRestaurants: Types.ObjectId[];
   isActive: boolean;
   createdAt: Date;
@@ -60,6 +65,8 @@ const couponSchema = new Schema<ICoupon>(
         {
           userId: { type: Schema.Types.ObjectId, ref: "User" },
           usedAt: { type: Date, default: Date.now },
+          orderId: { type: Schema.Types.ObjectId, ref: "Order" },
+          groupCartId: { type: Schema.Types.ObjectId, ref: "GroupCart" },
         },
       ],
       default: [],

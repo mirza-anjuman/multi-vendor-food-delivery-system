@@ -34,6 +34,8 @@ export interface CreateSessionParams {
   userRole: string;
   orderId?: Types.ObjectId;
   reservationId?: Types.ObjectId;
+  groupCartId?: Types.ObjectId;
+  groupShareId?: Types.ObjectId;
   purpose: PaymentPurpose;
   amount: number;
   method: PaymentMethodName;
@@ -169,6 +171,8 @@ export class LocalPaymentProvider implements IPaymentProvider {
       userRole,
       orderId,
       reservationId,
+      groupCartId,
+      groupShareId,
       purpose,
       amount,
       method: initialMethod,
@@ -285,6 +289,8 @@ export class LocalPaymentProvider implements IPaymentProvider {
       userRole,
       orderId,
       reservationId,
+      groupCartId,
+      groupShareId,
       purpose,
       amount,
       currency,
@@ -487,6 +493,8 @@ export class LocalPaymentProvider implements IPaymentProvider {
       transactionId,
       sessionId: session.sessionId,
       orderId: session.orderId,
+      groupCartId: session.groupCartId,
+      groupShareId: session.groupShareId,
       payerId: session.userId,
       payerRole: session.userRole,
       purpose: session.purpose,
@@ -543,12 +551,14 @@ export class LocalPaymentProvider implements IPaymentProvider {
     const txn = await PaymentTransaction.findOne({ transactionId });
     if (!txn) throw new NotFoundError('Transaction not found');
 
-    if (amount <= 0 || amount > txn.amount - txn.refundedAmount) {
+    const remainingPaisa = Math.round(txn.amount * 100) - Math.round((txn.refundedAmount || 0) * 100);
+    const refundPaisa = Math.round(amount * 100);
+    if (refundPaisa <= 0 || refundPaisa > remainingPaisa) {
       throw new ValidationError('Invalid refund amount');
     }
 
-    txn.refundedAmount += amount;
-    if (txn.refundedAmount >= txn.amount) {
+    txn.refundedAmount = Math.round(Math.round((txn.refundedAmount || 0) * 100) + refundPaisa) / 100;
+    if (Math.round(txn.refundedAmount * 100) >= Math.round(txn.amount * 100)) {
       txn.status = 'refunded';
     }
     txn.refundReason = reason;

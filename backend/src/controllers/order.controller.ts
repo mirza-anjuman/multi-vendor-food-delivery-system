@@ -20,6 +20,10 @@ import { NotificationType } from "../models/Notification";
 import { createNotification } from "../services/notification.service";
 import { domainEvents } from "../services/domain-events/domain-events";
 import Order, { OrderStatus, PaymentStatus } from "../models/Order";
+import GroupCart from "../models/GroupCart";
+import GroupPaymentShare from "../models/GroupPaymentShare";
+import { computeParticipantBreakdowns, fromPaisa, toPaisa } from "../services/group-order/group-pricing.service";
+import { refundPlacedGroupOrder } from "../services/group-order/group-cart.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
 import type { AuthRequest } from "../types";
@@ -950,7 +954,10 @@ export const getOrders = async (
     const statuses = parseStatusFilter(statusQuery);
 
     const filter: Record<string, unknown> = {
-      customerId: authReq.user._id,
+      $or: [
+        { customerId: authReq.user._id },
+        { participantIds: authReq.user._id },
+      ],
     };
     if (statuses && statuses.length > 0) {
       filter.status =
@@ -966,8 +973,30 @@ export const getOrders = async (
       Order.countDocuments(filter),
     ]);
 
+    // Redact host's full street/apartment/coordinates & payment txn from list items for non-host participants
+    const viewerId = authReq.user._id.toString();
+    const safeOrders = orders.map((ord) => {
+      const obj = ord.toObject();
+      if (obj.groupCartId && obj.customerId.toString() !== viewerId) {
+        return {
+          ...obj,
+          deliveryAddress: {
+            area: obj.deliveryAddress.area,
+            district: obj.deliveryAddress.district,
+          },
+          deliveryCoordinates: undefined,
+          transactionId: undefined,
+          isGroupHost: false,
+        };
+      }
+      return {
+        ...obj,
+        ...(obj.groupCartId ? { isGroupHost: true } : {}),
+      };
+    });
+
     successResponse(res, {
-      orders,
+      orders: safeOrders,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) {
@@ -990,10 +1019,14 @@ export const getOrderById = async (
 
     const { orderId } = req.params;
 
+    const viewerId = authReq.user._id.toString();
     const [order, existingReview, existingDriverRating] = await Promise.all([
       Order.findOne({
         _id: orderId,
-        customerId: authReq.user._id,
+        $or: [
+          { customerId: authReq.user._id },
+          { participantIds: authReq.user._id },
+        ],
       }).populate("restaurantId", "name images.logo contactInfo address location"),
       Review.findOne({ orderId, customerId: authReq.user._id }),
       DriverRating.findOne({ orderId, customerId: authReq.user._id }),
@@ -1001,26 +1034,157 @@ export const getOrderById = async (
 
     if (!order) throw new NotFoundError("Order not found");
 
+    const isGroupOrder = Boolean(order.groupCartId);
+    const isOrderHost = order.customerId.toString() === viewerId;
+
     // Surface the assigned rider (name/phone + vehicle/rating) for the live
-    // tracking card, without populating order.driverId (keeps its type a string
-    // for existing consumers).
+    // tracking card (host only gets driver phone; non-host gets rider name/vehicle/rating)
     let driver = null;
     let driverProfile = null;
     if (order.driverId) {
       [driver, driverProfile] = await Promise.all([
-        User.findById(order.driverId).select("firstName lastName phoneNumber"),
+        User.findById(order.driverId).select(
+          isOrderHost ? "firstName lastName phoneNumber" : "firstName lastName",
+        ),
         DriverProfile.findOne({ userId: order.driverId }).select(
           "vehicleType vehicleNumber rating currentLocation",
         ),
       ]);
     }
 
+    let groupOrderView: Record<string, unknown> | undefined;
+    let responseOrder: Record<string, unknown> = order.toObject() as unknown as Record<string, unknown>;
+
+    if (isGroupOrder && order.groupCartId) {
+      const [groupCart, shares] = await Promise.all([
+        GroupCart.findById(order.groupCartId).lean(),
+        GroupPaymentShare.find({ groupCartId: order.groupCartId }).sort({ createdAt: 1 }).lean(),
+      ]);
+
+      // Build itemized per-person receipt breakdowns (exact paisa)
+      const subtotalsByUser = new Map<string, number>();
+      for (const it of order.items) {
+        const uid = it.addedBy?.userId?.toString() || order.customerId.toString();
+        subtotalsByUser.set(uid, (subtotalsByUser.get(uid) ?? 0) + toPaisa(it.itemTotal));
+      }
+      const participantsList = (order.groupParticipants || []).map((p) => ({
+        userId: p.userId.toString(),
+        name: p.name,
+        avatar: p.avatar,
+        itemsSubtotalPaisa: subtotalsByUser.get(p.userId.toString()) ?? 0,
+      }));
+      const computed = computeParticipantBreakdowns({
+        participants: participantsList,
+        totalDiscountPaisa: toPaisa(order.discount || 0),
+        taxPaisa: toPaisa(order.tax || 0),
+        deliveryFeeChargedPaisa: toPaisa(order.deliveryFeeCharged ?? order.deliveryFee ?? 0),
+        tipPaisa: toPaisa(order.tipAmount || 0),
+      });
+
+      const myShareDoc = shares.find(
+        (s) => s.participantUserId.toString() === viewerId,
+      );
+      const myBreakdown = computed.breakdowns.find(
+        (b) => b.participantUserId === viewerId,
+      );
+
+      if (isOrderHost) {
+        groupOrderView = {
+          isHost: true,
+          inviteCode: order.groupInviteCode || groupCart?.inviteCode,
+          paymentMode: order.groupPaymentMode || groupCart?.paymentMode,
+          participantBreakdowns: computed.breakdowns.map((b) => ({
+            ...b,
+            itemsSubtotal: fromPaisa(b.itemsSubtotalPaisa),
+            discount: fromPaisa(b.discountPaisa),
+            tax: fromPaisa(b.taxPaisa),
+            deliveryFee: fromPaisa(b.deliveryFeePaisa),
+            tip: fromPaisa(b.tipPaisa),
+            total: fromPaisa(b.totalPaisa),
+          })),
+          // Host sees share payment statuses; only own or host-paid shares include paymentMethod/transactionId
+          shares: shares.map((s) => {
+            const paidByHost =
+              s.participantUserId.toString() === viewerId ||
+              s.paidByUserId?.toString() === viewerId;
+            return {
+              _id: s._id.toString(),
+              participantUserId: s.participantUserId.toString(),
+              participantName: s.participantName,
+              participantAvatar: s.participantAvatar,
+              itemsSubtotal: fromPaisa(s.itemsSubtotalPaisa),
+              discount: fromPaisa(s.discountPaisa),
+              tax: fromPaisa(s.taxPaisa),
+              deliveryFee: fromPaisa(s.deliveryFeePaisa),
+              tip: fromPaisa(s.tipPaisa),
+              total: fromPaisa(s.totalPaisa),
+              status: s.status,
+              paidByName: s.paidByName,
+              paidAt: s.paidAt,
+              refundedAt: s.refundedAt,
+              paymentMethod: paidByHost ? s.paymentMethod : undefined,
+              transactionId: paidByHost ? s.transactionId : undefined,
+            };
+          }),
+        };
+      } else {
+        // Non-host participant: STRICT PRIVACY REDACTION
+        // Strip host's full street, apartment, coordinates, and other participants' payment details
+        responseOrder = {
+          ...responseOrder,
+          deliveryAddress: {
+            area: order.deliveryAddress.area,
+            district: order.deliveryAddress.district,
+          },
+          deliveryCoordinates: undefined,
+          transactionId: undefined,
+          paymentMethod: myShareDoc?.paymentMethod || (order.groupPaymentMode === "host_pays" ? "host_paid" : "split_bill"),
+        };
+
+        groupOrderView = {
+          isHost: false,
+          inviteCode: order.groupInviteCode || groupCart?.inviteCode,
+          paymentMode: order.groupPaymentMode || groupCart?.paymentMode,
+          myItems: order.items.filter(
+            (i) => i.addedBy?.userId?.toString() === viewerId,
+          ),
+          myReceipt: myShareDoc
+            ? {
+                itemsSubtotal: fromPaisa(myShareDoc.itemsSubtotalPaisa),
+                discount: fromPaisa(myShareDoc.discountPaisa),
+                tax: fromPaisa(myShareDoc.taxPaisa),
+                deliveryFee: fromPaisa(myShareDoc.deliveryFeePaisa),
+                tip: fromPaisa(myShareDoc.tipPaisa),
+                total: fromPaisa(myShareDoc.totalPaisa),
+                status: myShareDoc.status,
+                paidByName: myShareDoc.paidByName,
+                paidAt: myShareDoc.paidAt,
+                refundedAt: myShareDoc.refundedAt,
+                paymentMethod: myShareDoc.paymentMethod,
+                transactionId: myShareDoc.transactionId,
+              }
+            : myBreakdown
+              ? {
+                  itemsSubtotal: fromPaisa(myBreakdown.itemsSubtotalPaisa),
+                  discount: fromPaisa(myBreakdown.discountPaisa),
+                  tax: fromPaisa(myBreakdown.taxPaisa),
+                  deliveryFee: fromPaisa(myBreakdown.deliveryFeePaisa),
+                  tip: fromPaisa(myBreakdown.tipPaisa),
+                  total: fromPaisa(myBreakdown.totalPaisa),
+                  status: order.groupPaymentMode === "host_pays" ? "covered_by_host" : "waived",
+                }
+              : null,
+        };
+      }
+    }
+
     successResponse(res, {
-      order,
-      review: existingReview,
-      driverRating: existingDriverRating,
+      order: responseOrder,
+      review: isOrderHost ? existingReview : null,
+      driverRating: isOrderHost ? existingDriverRating : null,
       driver,
       driverProfile,
+      ...(groupOrderView ? { groupOrderView } : {}),
     });
   } catch (error) {
     next(error);
@@ -1063,15 +1227,33 @@ export const cancelOrder = async (
       actorRole: authReq.user.role,
       note: reason,
     });
+
+    // Refund paid group shares & release coupon/campaign usage if this is a placed group order
+    if (order.groupCartId) {
+      const refRes = await refundPlacedGroupOrder(
+        order,
+        order.cancelReason || "Cancelled by customer",
+      );
+      if (refRes.refundedTotalTaka > 0) {
+        order.paymentStatus = PaymentStatus.REFUNDED;
+      }
+    }
     await order.save();
 
-    await createNotification({
-      userId: authReq.user._id,
-      type: NotificationType.ORDER_UPDATE,
-      title: "Order Cancelled",
-      message: `Your order ${order.orderNumber} has been cancelled.`,
-      data: { orderId: order._id },
-    });
+    const recipientIds = order.participantIds?.length
+      ? order.participantIds
+      : [authReq.user._id];
+    await Promise.all(
+      recipientIds.map((uid) =>
+        createNotification({
+          userId: uid,
+          type: NotificationType.ORDER_UPDATE,
+          title: "Order Cancelled",
+          message: `Order ${order.orderNumber} has been cancelled.${order.groupCartId ? " Any paid shares have been refunded." : ""}`,
+          data: { orderId: order._id },
+        }).catch(() => {}),
+      ),
+    );
 
     domainEvents
       .onOrderCancelled(order, "customer", reason || "Cancelled by customer")

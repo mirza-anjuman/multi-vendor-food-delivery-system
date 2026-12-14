@@ -138,11 +138,17 @@ export const initSocket = (server: HTTPServer): SocketServer => {
       try {
         const Order = (await import('./models/Order')).default;
         const order = await Order.findById(orderId)
-          .select('customerId driverId restaurantId')
+          .select('customerId driverId restaurantId participantIds')
           .lean();
         if (!order) return false;
         if (order.customerId?.toString() === userId) return true;
         if (order.driverId?.toString() === userId) return true;
+        if (
+          Array.isArray(order.participantIds) &&
+          order.participantIds.some((pid) => pid.toString() === userId)
+        ) {
+          return true;
+        }
         if (role === 'vendor' && order.restaurantId) {
           const VendorProfile = (await import('./models/VendorProfile')).default;
           const vp = await VendorProfile.findOne({
@@ -169,6 +175,35 @@ export const initSocket = (server: HTTPServer): SocketServer => {
     });
     socket.on('leaveOrderRoom', (orderId: string) => {
       if (typeof orderId === 'string' && orderId) void socket.leave(`order:${orderId}`);
+    });
+
+    // Group Cart ("Order Together") rooms: only verified active participants may join.
+    socket.on('joinGroupCartRoom', async (inviteCode: string) => {
+      if (typeof inviteCode !== 'string' || !inviteCode.trim()) return;
+      const normalized = inviteCode.trim().toUpperCase();
+      try {
+        const GroupCart = (await import('./models/GroupCart')).default;
+        const group = await GroupCart.findOne({
+          inviteCode: normalized,
+          'participants.userId': userId,
+        })
+          .sort({ createdAt: -1 })
+          .select('_id inviteCode')
+          .lean();
+        if (!group) {
+          socket.emit('groupCart:accessDenied', { inviteCode: normalized });
+          return;
+        }
+        void socket.join(`groupCart:${normalized}`);
+      } catch {
+        socket.emit('groupCart:accessDenied', { inviteCode: normalized });
+      }
+    });
+
+    socket.on('leaveGroupCartRoom', (inviteCode: string) => {
+      if (typeof inviteCode === 'string' && inviteCode.trim()) {
+        void socket.leave(`groupCart:${inviteCode.trim().toUpperCase()}`);
+      }
     });
 
     // Back-compat: the rider location-broadcast hook emits this name.

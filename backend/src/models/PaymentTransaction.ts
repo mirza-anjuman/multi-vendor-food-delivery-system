@@ -6,6 +6,8 @@ export interface IPaymentTransaction {
   transactionId: string;
   sessionId?: string;
   orderId?: Types.ObjectId;
+  groupCartId?: Types.ObjectId;
+  groupShareId?: Types.ObjectId;
   payerId: Types.ObjectId;
   payerRole: string;
   recipientId?: Types.ObjectId;
@@ -14,7 +16,8 @@ export interface IPaymentTransaction {
     | 'reservation_deposit'
     | 'wallet_topup'
     | 'cod_remittance'
-    | 'payout';
+    | 'payout'
+    | 'group_order_payment';
   amount: number;
   currency: string;
   paymentMethod: string;
@@ -52,6 +55,16 @@ const paymentTransactionSchema = new Schema<IPaymentTransactionDocument>(
       ref: 'Order',
       index: true,
     },
+    groupCartId: {
+      type: Schema.Types.ObjectId,
+      ref: 'GroupCart',
+      index: true,
+    },
+    groupShareId: {
+      type: Schema.Types.ObjectId,
+      ref: 'GroupPaymentShare',
+      index: true,
+    },
     payerId: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -74,6 +87,7 @@ const paymentTransactionSchema = new Schema<IPaymentTransactionDocument>(
         'wallet_topup',
         'cod_remittance',
         'payout',
+        'group_order_payment',
       ],
       required: true,
     },

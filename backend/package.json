@@ -13,6 +13,8 @@
     "email:test": "ts-node scripts/test-send-email.ts",
     "test:email": "node -r ts-node/register --test tests/email.test.ts",
     "test:delivery": "node -r ts-node/register --test tests/delivery.test.ts",
+    "test:group": "node -r ts-node/register --test tests/group-pricing.test.ts tests/group-order.integration.test.ts",
+    "check:group-integrity": "node -r ts-node/register ../scripts/check-group-order-integrity.ts",
     "test": "node -r ts-node/register --test tests/*.test.ts"
   },
   "keywords": [],

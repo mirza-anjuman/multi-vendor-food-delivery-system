@@ -20,6 +20,12 @@ import DriverProfile from '../models/DriverProfile';
 import { NotificationType } from '../models/Notification';
 import { createNotification } from '../services/notification.service';
 import { paymentProvider } from '../services/payment/payment.provider';
+import {
+  ActorUser,
+  handleGroupSharePaymentSucceeded,
+  initiateGroupSharePayment,
+  releaseShareLockForFailedSession,
+} from '../services/group-order/group-cart.service';
 import type { AuthRequest } from '../types';
 import { createAuditLog } from '../utils/audit.util';
 import {
@@ -48,6 +54,8 @@ export const initiatePaymentSession = async (
     const {
       orderId,
       reservationId,
+      groupCartId,
+      groupShareId,
       purpose = 'order_payment',
       amount: manualAmount,
       method,
@@ -56,6 +64,25 @@ export const initiatePaymentSession = async (
       savedPaymentMethodId,
       idempotencyKey,
     } = req.body;
+
+    // Delegate group_order_payment directly to the group cart service (atomic share lock + online-only enforcement)
+    if (purpose === 'group_order_payment') {
+      if (!groupCartId || !groupShareId) {
+        throw new ValidationError('groupCartId and groupShareId are required for group order payments');
+      }
+      const sessionResult = await initiateGroupSharePayment({
+        groupCartId,
+        shareId: groupShareId,
+        payer: authReq.user as unknown as ActorUser,
+        method,
+        savedPaymentMethodId,
+        idempotencyKey,
+        cardDetails,
+        walletDetails,
+      });
+      successResponse(res, sessionResult, 'Payment session initialized', 201);
+      return;
+    }
 
     if (!method && !savedPaymentMethodId) {
       throw new ValidationError('Payment method is required');
@@ -343,7 +370,31 @@ const finalizePaymentFulfillment = async (
     }
   }
 
-  return updatedOrder;
+  // Handle Group Order share payment completion (includes late-payment auto-refund & order release)
+  if (session.purpose === 'group_order_payment' && session.groupCartId && session.groupShareId) {
+    const groupRes = await handleGroupSharePaymentSucceeded({
+      groupCartId: session.groupCartId,
+      groupShareId: session.groupShareId,
+      payerUserId: session.userId,
+      paymentMethod: session.method,
+      transactionId: execResult.transactionId,
+      amount: execResult.amount,
+    });
+    return {
+      order: groupRes.order,
+      groupOrderResult: {
+        groupCartId: session.groupCartId.toString(),
+        shareId: session.groupShareId.toString(),
+        groupStatus: groupRes.groupCart?.status,
+        shareStatus: groupRes.share?.status,
+        refundedAutomatically: groupRes.refundedAutomatically,
+        refundReason: groupRes.refundReason,
+        orderId: groupRes.order?._id?.toString(),
+      },
+    };
+  }
+
+  return { order: updatedOrder, groupOrderResult: undefined };
 };
 
 // ── 2. Verify OTP ───────────────────────────────────────────────
@@ -365,8 +416,25 @@ export const verifyPaymentOtp = async (
     if (!sessionId) throw new ValidationError('Session ID is required');
     if (!otp) throw new ValidationError('OTP code is required');
 
+    const preSession = await PaymentSession.findOne({ sessionId });
+    if (!preSession) throw new NotFoundError('Payment session not found');
+    if (
+      authReq.user.role !== 'admin' &&
+      preSession.userId.toString() !== authReq.user._id.toString()
+    ) {
+      throw new ValidationError('Unauthorized to verify this payment session');
+    }
+
     // 1. Verify OTP
-    await paymentProvider.verifyOtp(sessionId, otp);
+    try {
+      await paymentProvider.verifyOtp(sessionId, otp);
+    } catch (otpErr) {
+      const afterFail = await PaymentSession.findOne({ sessionId }).select('status purpose');
+      if (afterFail?.purpose === 'group_order_payment' && afterFail.status === 'failed') {
+        await releaseShareLockForFailedSession(sessionId);
+      }
+      throw otpErr;
+    }
 
     // 2. Process and finalize payment execution
     const execResult = await paymentProvider.processPayment({
@@ -376,15 +444,20 @@ export const verifyPaymentOtp = async (
 
     // 3. Complete fulfillment (mark order paid, emit sockets, save payment method)
     const session = await PaymentSession.findOne({ sessionId });
-    const order = await finalizePaymentFulfillment(session, execResult, authReq);
+    const fulfillment = await finalizePaymentFulfillment(session, execResult, authReq);
+    const order = fulfillment?.order ?? null;
+    const groupOrderResult = fulfillment?.groupOrderResult;
 
     successResponse(
       res,
       {
         ...execResult,
         order,
+        ...(groupOrderResult ? { groupOrder: groupOrderResult } : {}),
       },
-      'Payment verified and completed successfully',
+      groupOrderResult?.refundedAutomatically
+        ? groupOrderResult.refundReason || 'Group order closed — payment automatically refunded'
+        : 'Payment verified and completed successfully',
     );
   } catch (error) {
     next(error);
@@ -450,9 +523,21 @@ export const confirmPayment = async (
       otp,
     });
 
-    const order = await finalizePaymentFulfillment(session, execResult, authReq);
+    const fulfillment = await finalizePaymentFulfillment(session, execResult, authReq);
+    const order = fulfillment?.order ?? null;
+    const groupOrderResult = fulfillment?.groupOrderResult;
 
-    successResponse(res, { ...execResult, order }, 'Payment confirmed successfully');
+    successResponse(
+      res,
+      {
+        ...execResult,
+        order,
+        ...(groupOrderResult ? { groupOrder: groupOrderResult } : {}),
+      },
+      groupOrderResult?.refundedAutomatically
+        ? groupOrderResult.refundReason || 'Group order closed — payment automatically refunded'
+        : 'Payment confirmed successfully',
+    );
   } catch (error) {
     next(error);
   }

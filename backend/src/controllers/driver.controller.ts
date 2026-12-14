@@ -282,7 +282,7 @@ export const getAvailableOrders = async (
       .populate('restaurantId', 'name address contactInfo location')
       .select(
         'orderNumber restaurantId deliveryAddress items deliveryFee deliveryFeeOriginal deliveryDistanceKm tipAmount ' +
-          'total paymentMethod createdAt estimatedDeliveryTime',
+          'total paymentMethod createdAt estimatedDeliveryTime groupCartId groupInviteCode',
       );
 
     successResponse(res, { orders });
@@ -348,8 +348,13 @@ export const acceptOrder = async (
         deliveryStage: DeliveryStage.HEADING_TO_STORE,
         updatedAt: order.updatedAt,
       };
-      // Tell the customer a rider is assigned and en route to the restaurant.
-      io.to(`user:${order.customerId.toString()}`).emit('order:riderAssigned', payload);
+      // Tell the customer (and all group participants) a rider is assigned and en route.
+      const targetUserIds = order.participantIds?.length
+        ? order.participantIds
+        : [order.customerId];
+      for (const uid of targetUserIds) {
+        io.to(`user:${uid.toString()}`).emit('order:riderAssigned', payload);
+      }
       io.to(`vendor:${order.restaurantId.toString()}`).emit('order:riderAssigned', payload);
       io.to(`order:${order._id.toString()}`).emit('order:riderAssigned', payload);
       io.to('admin:room').emit('order:riderAssigned', payload);
@@ -752,7 +757,12 @@ export const updateDeliveryStatus = async (
         previousStatus,
         updatedAt: order.updatedAt,
       };
-      io.to(`user:${order.customerId.toString()}`).emit('orderStatusUpdate', payload);
+      const targetUserIds = order.participantIds?.length
+        ? order.participantIds
+        : [order.customerId];
+      for (const uid of targetUserIds) {
+        io.to(`user:${uid.toString()}`).emit('orderStatusUpdate', payload);
+      }
       io.to(`order:${order._id.toString()}`).emit('orderStatusUpdate', payload);
       io.to(`vendor:${order.restaurantId.toString()}`).emit(
         'orderStatusUpdate',

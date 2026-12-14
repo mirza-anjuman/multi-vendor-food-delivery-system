@@ -6,6 +6,9 @@ import { NextFunction, Request, Response } from 'express';
 import { Types } from 'mongoose';
 import DriverProfile from '../models/DriverProfile';
 import Order, { OrderStatus, PaymentStatus } from '../models/Order';
+import GroupPaymentShare from '../models/GroupPaymentShare';
+import { refundPlacedGroupOrder } from '../services/group-order/group-cart.service';
+import { fromPaisa } from '../services/group-order/group-pricing.service';
 import User from '../models/User';
 import { getIO } from '../socket';
 import type { AuthRequest } from '../types';
@@ -149,12 +152,37 @@ export const getOrderDetail = async (
       .populate('driverId', 'firstName lastName phoneNumber');
     if (!order) throw new NotFoundError('Order not found');
 
-    // Audit trail for this order
-    const auditHistory = await (await import('../models/AuditLog')).default
-      .find({ resourceType: 'Order', resourceId: order._id })
-      .sort({ timestamp: -1 });
+    // Audit trail for this order + group payment share summary when applicable
+    const [auditHistory, groupShares] = await Promise.all([
+      (await import('../models/AuditLog')).default
+        .find({ resourceType: 'Order', resourceId: order._id })
+        .sort({ timestamp: -1 }),
+      order.groupCartId
+        ? GroupPaymentShare.find({ groupCartId: order.groupCartId }).sort({ createdAt: 1 }).lean()
+        : Promise.resolve([]),
+    ]);
 
-    successResponse(res, { order, auditHistory });
+    const groupSummary = order.groupCartId
+      ? {
+          groupCartId: order.groupCartId.toString(),
+          inviteCode: order.groupInviteCode,
+          paymentMode: order.groupPaymentMode,
+          shares: groupShares.map((s) => ({
+            _id: s._id.toString(),
+            participantUserId: s.participantUserId.toString(),
+            participantName: s.participantName,
+            total: fromPaisa(s.totalPaisa),
+            status: s.status,
+            paidByName: s.paidByName,
+            paymentMethod: s.paymentMethod,
+            transactionId: s.transactionId,
+            paidAt: s.paidAt,
+            refundedAt: s.refundedAt,
+          })),
+        }
+      : undefined;
+
+    successResponse(res, { order, auditHistory, ...(groupSummary ? { groupSummary } : {}) });
   } catch (error) {
     next(error);
   }
@@ -205,7 +233,12 @@ export const overrideOrderStatus = async (
         previousStatus: oldStatus,
         updatedAt: order.updatedAt,
       };
-      io.to(`user:${order.customerId.toString()}`).emit('orderStatusUpdate', payload);
+      const targetUserIds = order.participantIds?.length
+        ? order.participantIds
+        : [order.customerId];
+      for (const uid of targetUserIds) {
+        io.to(`user:${uid.toString()}`).emit('orderStatusUpdate', payload);
+      }
       io.to(`order:${order._id.toString()}`).emit('orderStatusUpdate', payload);
     } catch {
       /* non-blocking */
@@ -244,6 +277,12 @@ export const cancelOrder = async (
       timestamp: new Date(),
       note: `Cancelled by admin: ${reason}`,
     });
+    if (order.groupCartId) {
+      const refRes = await refundPlacedGroupOrder(order, order.cancelReason);
+      if (refRes.refundedTotalTaka > 0) {
+        order.paymentStatus = PaymentStatus.REFUNDED;
+      }
+    }
     await order.save();
 
     await createAuditLog({
@@ -265,7 +304,12 @@ export const cancelOrder = async (
         previousStatus: oldStatus,
         updatedAt: order.updatedAt,
       };
-      io.to(`user:${order.customerId.toString()}`).emit('orderStatusUpdate', payload);
+      const targetUserIds = order.participantIds?.length
+        ? order.participantIds
+        : [order.customerId];
+      for (const uid of targetUserIds) {
+        io.to(`user:${uid.toString()}`).emit('orderStatusUpdate', payload);
+      }
       io.to(`order:${order._id.toString()}`).emit('orderStatusUpdate', payload);
     } catch {
       /* non-blocking */
@@ -323,6 +367,10 @@ export const issueRefund = async (
         refundAmount: amount,
         reason,
       });
+    }
+
+    if (order.groupCartId) {
+      await refundPlacedGroupOrder(order, reason, amount);
     }
 
     order.paymentStatus = amount >= order.total ? PaymentStatus.REFUNDED : order.paymentStatus;

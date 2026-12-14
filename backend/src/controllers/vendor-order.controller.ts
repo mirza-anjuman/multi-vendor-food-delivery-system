@@ -6,7 +6,8 @@ import mongoose from "mongoose";
 import { NotificationType } from "../models/Notification";
 import { createNotification } from "../services/notification.service";
 import { domainEvents } from "../services/domain-events/domain-events";
-import Order, { OrderStatus } from "../models/Order";
+import Order, { OrderStatus, PaymentStatus } from "../models/Order";
+import { refundPlacedGroupOrder } from "../services/group-order/group-cart.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
 import type { AuthRequest } from "../types";
@@ -231,21 +232,34 @@ export const updateVendorOrderStatus = async (
 
     if (newStatus === OrderStatus.CANCELLED) {
       order.cancelReason = note || "Cancelled by restaurant";
+      if (order.groupCartId) {
+        const refRes = await refundPlacedGroupOrder(order, order.cancelReason);
+        if (refRes.refundedTotalTaka > 0) {
+          order.paymentStatus = PaymentStatus.REFUNDED;
+        }
+      }
     }
 
     await order.save();
 
-    // Notify the customer via DB notification
+    // Notify the customer (and all group participants if group order) via DB notification
     const statusLabel = STATUS_LABELS[newStatus] || newStatus;
-    await createNotification({
-      userId: order.customerId,
-      type: NotificationType.ORDER_UPDATE,
-      title: `Order ${statusLabel}`,
-      message: `Your order ${order.orderNumber} is now ${statusLabel.toLowerCase()}.`,
-      data: { orderId: order._id, status: newStatus },
-    });
+    const recipientIds = order.participantIds?.length
+      ? order.participantIds
+      : [order.customerId];
+    await Promise.all(
+      recipientIds.map((uid) =>
+        createNotification({
+          userId: uid,
+          type: NotificationType.ORDER_UPDATE,
+          title: `Order ${statusLabel}`,
+          message: `Your order ${order.orderNumber} is now ${statusLabel.toLowerCase()}.`,
+          data: { orderId: order._id, status: newStatus },
+        }).catch(() => {}),
+      ),
+    );
 
-    // Emit real-time orderStatusUpdate event to the customer and order room
+    // Emit real-time orderStatusUpdate event to the customer, all group participants, and order room
     try {
       const payload = {
         _id: order._id.toString(),
@@ -254,12 +268,11 @@ export const updateVendorOrderStatus = async (
         previousStatus,
         updatedAt: order.updatedAt,
       };
-      getIO()
-        .to(`user:${order.customerId.toString()}`)
-        .emit("orderStatusUpdate", payload);
-      getIO()
-        .to(`order:${order._id.toString()}`)
-        .emit("orderStatusUpdate", payload);
+      const io = getIO();
+      for (const uid of recipientIds) {
+        io.to(`user:${uid.toString()}`).emit("orderStatusUpdate", payload);
+      }
+      io.to(`order:${order._id.toString()}`).emit("orderStatusUpdate", payload);
     } catch {
       // Non-blocking – socket emission failure must not affect the HTTP response
     }
