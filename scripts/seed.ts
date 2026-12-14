@@ -17,6 +17,7 @@ import Restaurant from '../backend/src/models/Restaurant';
 import Review from '../backend/src/models/Review';
 import User from '../backend/src/models/User';
 import VendorProfile from '../backend/src/models/VendorProfile';
+import { seedGroupOrders } from './seed-group-orders';
 
 const backendRequire = createRequire(
   path.resolve(__dirname, '../backend/package.json'),
@@ -1523,6 +1524,16 @@ const seedDatabase = async (): Promise<void> => {
       const count = orderCounts.get(restaurant._id.toString()) || 0;
       await Restaurant.findByIdAndUpdate(restaurant._id, { totalOrders: count });
     }
+
+    // ── Seed Order Together (Group Ordering) data ─────────────
+    console.log(c(ANSI.cyan, '👥 Seeding Order Together (group ordering) fixtures...'));
+    const groupSummary = await seedGroupOrders();
+    console.log(
+      c(
+        ANSI.green,
+        `✓ Group orders seeded (${groupSummary.groups} groups, ${groupSummary.shares} shares, ${groupSummary.orders} placed group order)`,
+      ),
+    );
 
     // ── Verification ──────────────────────────────────────────
     const [

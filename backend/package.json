@@ -8,6 +8,7 @@
     "start": "node dist/index.js",
     "type-check": "tsc --noEmit",
     "db:seed": "ts-node-dev --transpile-only ../scripts/seed.ts",
+    "db:seed:group": "node -r ts-node/register ../scripts/seed-group-orders.ts",
     "db:reset": "ts-node-dev --transpile-only ../scripts/seed.ts",
     "email:preview": "ts-node scripts/preview-emails.ts",
     "email:test": "ts-node scripts/test-send-email.ts",
