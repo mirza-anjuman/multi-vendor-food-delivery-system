@@ -204,6 +204,11 @@ export interface VendorOrderItem {
   addons?: { name: string; price: number }[];
   specialInstructions?: string;
   itemTotal: number;
+  addedBy?: {
+    userId: string;
+    name: string;
+    avatar?: string;
+  };
 }
 
 export type VendorOrderStatus =
@@ -218,6 +223,9 @@ export type VendorOrderStatus =
 export interface VendorOrder {
   _id: string;
   orderNumber: string;
+  groupCartId?: string;
+  groupInviteCode?: string;
+  groupPaymentMode?: 'host_pays' | 'split_bill';
   customerId: VendorOrderCustomer | string;
   restaurantId: VendorOrderRestaurant | string;
   items: VendorOrderItem[];

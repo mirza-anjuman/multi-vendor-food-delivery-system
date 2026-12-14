@@ -21,6 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/AuthContext";
+import { consumePendingRedirect, getPendingRedirect } from "@/hooks/useAuthRedirect";
 import { applyServerErrors } from "@/lib/formErrors";
 import { toast } from "@/lib/toast";
 import { addAddressSchema } from "@/lib/validation";
@@ -809,15 +810,21 @@ const CompletionStep = ({
 }) => {
   const navigate = useNavigate();
   const completedRef = useRef(false);
+  const [pendingTarget] = useState<string | null>(() => getPendingRedirect());
+
+  const finishAndNavigate = useCallback(() => {
+    const dest = consumePendingRedirect() || pendingTarget || "/";
+    navigate(dest, { replace: true });
+  }, [navigate, pendingTarget]);
 
   useEffect(() => {
     if (!completedRef.current) {
       completedRef.current = true;
       onComplete();
     }
-    const timer = setTimeout(() => navigate("/", { replace: true }), 2600);
+    const timer = setTimeout(() => finishAndNavigate(), 2600);
     return () => clearTimeout(timer);
-  }, [onComplete, navigate]);
+  }, [onComplete, finishAndNavigate]);
 
   const items = [
     ...(addressAdded
@@ -843,8 +850,9 @@ const CompletionStep = ({
         You're all set!
       </h2>
       <p className="mx-auto mt-2 max-w-sm text-[0.95rem] text-muted-foreground">
-        Your account is ready. Let's find something delicious — taking you home
-        now.
+        {pendingTarget
+          ? "Your account is ready. Returning you to your group order now."
+          : "Your account is ready. Let's find something delicious — taking you home now."}
       </p>
 
       {items.length > 0 && (
@@ -865,10 +873,10 @@ const CompletionStep = ({
         <Button
           variant="brand"
           size="lg"
-          onClick={() => navigate("/", { replace: true })}
+          onClick={finishAndNavigate}
           className="min-w-[12rem]"
         >
-          Explore restaurants
+          {pendingTarget ? "Continue to group order" : "Explore restaurants"}
         </Button>
         <Button
           variant="ghost"
@@ -908,7 +916,8 @@ const OnboardingPage = () => {
     // Bounce already-onboarded users — but not while the success screen
     // (step 3) is playing, where we flip the flag ourselves on purpose.
     if (user.onboardingCompleted && step !== 3) {
-      navigate("/", { replace: true });
+      const dest = consumePendingRedirect() || "/";
+      navigate(dest, { replace: true });
     }
   }, [user, navigate, step]);
 
@@ -926,7 +935,10 @@ const OnboardingPage = () => {
         // best-effort — the flag also flips client-side below
       } finally {
         updateUser({ onboardingCompleted: true });
-        if (redirect) navigate("/", { replace: true });
+        if (redirect) {
+          const dest = consumePendingRedirect() || "/";
+          navigate(dest, { replace: true });
+        }
       }
     },
     [navigate, updateUser],

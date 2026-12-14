@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import {
   AuthHeading,
@@ -21,7 +21,11 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { useRedirectIfAuthenticated } from "@/hooks/useAuthRedirect";
+import {
+  resolveRequestedRedirect,
+  setPendingRedirect,
+  useRedirectIfAuthenticated,
+} from "@/hooks/useAuthRedirect";
 import { applyServerErrors } from "@/lib/formErrors";
 import { toast } from "@/lib/toast";
 import { registerSchema, type RegisterFormData } from "@/lib/validation";
@@ -31,9 +35,18 @@ import { useBlockingLoader } from "@/contexts/LoadingContext";
 const RegisterPage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
   const { run } = useBlockingLoader();
 
   useRedirectIfAuthenticated();
+
+  const requestedRedirect = resolveRequestedRedirect(location.search, location.state);
+
+  useEffect(() => {
+    if (requestedRedirect) {
+      setPendingRedirect(requestedRedirect);
+    }
+  }, [requestedRedirect]);
 
   const form = useForm<RegisterFormData>({
     resolver: zodResolver(registerSchema),
@@ -67,10 +80,16 @@ const RegisterPage: React.FC = () => {
       );
 
       if (response.success) {
+        if (requestedRedirect) setPendingRedirect(requestedRedirect);
         toast.success("Account created", {
           description: "Check your email for a verification code.",
         });
-        navigate("/verify-email", { state: { email: data.email } });
+        const verifyUrl = requestedRedirect
+          ? `/verify-email?redirect=${encodeURIComponent(requestedRedirect)}`
+          : "/verify-email";
+        navigate(verifyUrl, {
+          state: { email: data.email, redirect: requestedRedirect },
+        });
       } else {
         applyServerErrors(form, response);
       }
@@ -82,7 +101,9 @@ const RegisterPage: React.FC = () => {
   };
 
   const handleSocialLogin = () => {
-    authService.startGoogleAuth("/");
+    const nextPath = requestedRedirect || "/";
+    if (requestedRedirect) setPendingRedirect(requestedRedirect);
+    authService.startGoogleAuth(nextPath);
   };
 
   return (
@@ -240,7 +261,11 @@ const RegisterPage: React.FC = () => {
       <p className="mt-6 text-center text-sm text-muted-foreground">
         Already have an account?{" "}
         <Link
-          to="/login"
+          to={
+            requestedRedirect
+              ? `/login?redirect=${encodeURIComponent(requestedRedirect)}`
+              : "/login"
+          }
           className="font-semibold text-brand-600 transition-colors hover:text-brand-700"
         >
           Log in

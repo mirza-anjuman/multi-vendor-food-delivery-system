@@ -1,6 +1,10 @@
 import { useAuth } from '@/contexts/AuthContext';
 import { useBlockingLoader } from '@/contexts/LoadingContext';
-import { getPostAuthPath } from '@/hooks/useAuthRedirect';
+import {
+  getPostAuthPath,
+  sanitizeRedirectPath,
+  setPendingRedirect,
+} from '@/hooks/useAuthRedirect';
 import { toast } from '@/lib/toast';
 import authService from '@/services/authService';
 import { Loader2 } from 'lucide-react';
@@ -49,15 +53,17 @@ const GoogleAuthCallbackPage: React.FC = () => {
         return;
       }
 
+      const safeNext = sanitizeRedirectPath(nextPath);
+      if (safeNext && safeNext !== '/') {
+        setPendingRedirect(safeNext);
+      }
+
       login(response.data.user);
       toast.success('Success', {
         description: 'Signed in with Google',
       });
 
-      const redirectPath =
-        nextPath && nextPath !== '/' && nextPath.startsWith('/') && response.data.user.onboardingCompleted
-          ? nextPath
-          : getPostAuthPath(response.data.user);
+      const redirectPath = getPostAuthPath(response.data.user, safeNext);
       navigate(redirectPath, { replace: true });
     };
 

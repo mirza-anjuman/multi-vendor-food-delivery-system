@@ -34,6 +34,8 @@ export interface SocketContextType {
   socket: Socket | null;
   isConnected: boolean;
   connectionFailed: boolean;
+  /** Monotonic counter incremented every time the socket reconnects after initial connect. */
+  reconnectCount: number;
   /** Number of unread new orders (vendors only). Resets via clearNewOrderCount. */
   newOrderCount: number;
   clearNewOrderCount: () => void;
@@ -49,6 +51,10 @@ export interface SocketContextType {
   joinOrderRoom: (orderId: string) => void;
   /** Leave an order room when no longer viewing it. */
   leaveOrderRoom: (orderId: string) => void;
+  /** Join a collaborative group cart room to receive live server state updates. */
+  joinGroupCartRoom: (inviteCode: string) => void;
+  /** Leave a collaborative group cart room. */
+  leaveGroupCartRoom: (inviteCode: string) => void;
   /** Back-compat alias of joinOrderRoom. */
   watchOrderLocation: (orderId: string) => void;
   /** Emit an ephemeral typing indicator on an order chat channel. */
@@ -61,6 +67,7 @@ const SocketContext = createContext<SocketContextType>({
   socket: null,
   isConnected: false,
   connectionFailed: false,
+  reconnectCount: 0,
   newOrderCount: 0,
   clearNewOrderCount: noop,
   orderLocations: {},
@@ -69,6 +76,8 @@ const SocketContext = createContext<SocketContextType>({
   driverLocation: null,
   joinOrderRoom: noop,
   leaveOrderRoom: noop,
+  joinGroupCartRoom: noop,
+  leaveGroupCartRoom: noop,
   watchOrderLocation: noop,
   emitTyping: noop,
 });
@@ -105,6 +114,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionFailed, setConnectionFailed] = useState(false);
+  const [reconnectCount, setReconnectCount] = useState(0);
   const [newOrderCount, setNewOrderCount] = useState(0);
   const [orderLocations, setOrderLocations] = useState<
     Record<string, DriverLocationPayload>
@@ -118,6 +128,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // Rooms we've asked to join, so we can re-join after a reconnect.
   const joinedRooms = useRef<Set<string>>(new Set());
+  const joinedGroupCartRooms = useRef<Set<string>>(new Set());
+  const hasConnectedOnce = useRef(false);
 
   // One socket per authenticated user — recreate on login/logout
   useEffect(() => {
@@ -142,8 +154,16 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({
     s.on("connect", () => {
       setIsConnected(true);
       setConnectionFailed(false);
-      // Re-join any order rooms after a reconnect.
+      // Re-join any order and group cart rooms after a reconnect.
       joinedRooms.current.forEach((orderId) => s.emit("joinOrderRoom", orderId));
+      joinedGroupCartRooms.current.forEach((code) =>
+        s.emit("joinGroupCartRoom", code),
+      );
+      if (hasConnectedOnce.current) {
+        setReconnectCount((c) => c + 1);
+      } else {
+        hasConnectedOnce.current = true;
+      }
     });
     s.on("disconnect", () => setIsConnected(false));
     s.on("connect_error", () => {
@@ -248,6 +268,26 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({
     [socket],
   );
 
+  const joinGroupCartRoom = useCallback(
+    (inviteCode: string) => {
+      const code = inviteCode.trim().toUpperCase();
+      if (!code) return;
+      joinedGroupCartRooms.current.add(code);
+      if (socket) socket.emit("joinGroupCartRoom", code);
+    },
+    [socket],
+  );
+
+  const leaveGroupCartRoom = useCallback(
+    (inviteCode: string) => {
+      const code = inviteCode.trim().toUpperCase();
+      if (!code) return;
+      joinedGroupCartRooms.current.delete(code);
+      if (socket) socket.emit("leaveGroupCartRoom", code);
+    },
+    [socket],
+  );
+
   const emitTyping = useCallback(
     (orderId: string, channel: string, isTyping: boolean) => {
       if (socket && orderId)
@@ -262,6 +302,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({
         socket,
         isConnected,
         connectionFailed,
+        reconnectCount,
         newOrderCount,
         clearNewOrderCount: () => setNewOrderCount(0),
         orderLocations,
@@ -270,6 +311,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({
         driverLocation,
         joinOrderRoom,
         leaveOrderRoom,
+        joinGroupCartRoom,
+        leaveGroupCartRoom,
         watchOrderLocation: joinOrderRoom,
         emitTyping,
       }}

@@ -21,6 +21,8 @@ export const ROUTES = {
     MENU_ITEM: (restaurantId: string, itemId: string) =>
       `/menu/${restaurantId}/${itemId}`,
     UNSUBSCRIBE: "/unsubscribe",
+    GROUP_JOIN: "/group/join",
+    GROUP_JOIN_CODE: (code: string) => `/group/join/${code}`,
   },
   AUTH: {
     LOGIN: "/login",
@@ -42,6 +44,8 @@ export const ROUTES = {
     CHECKOUT: "/checkout",
     ORDERS: "/orders",
     ORDER_DETAIL: (id: string) => `/orders/${id}`,
+    GROUPS: "/group",
+    GROUP_ROOM: (code: string) => `/group/${code}`,
     RESERVATIONS: "/reservations",
     RESERVATION_DETAIL: (id: string) => `/reservations/${id}`,
     NOTIFICATIONS: "/notifications",

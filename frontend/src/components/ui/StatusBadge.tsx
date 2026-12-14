@@ -6,12 +6,16 @@ import {
   CheckCircle2,
   ChefHat,
   Clock,
+  CreditCard,
   Crown,
   Loader2,
+  Lock,
   PackageCheck,
   RotateCcw,
   ShieldAlert,
+  ShoppingCart,
   Sparkles,
+  Users,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
@@ -96,6 +100,17 @@ export const STATUS_REGISTRY: Record<string, StatusMeta> = {
   paid: { label: "Paid", tone: "success", icon: Check },
   unpaid: { label: "Unpaid", tone: "warning", icon: Clock },
   refunded: { label: "Refunded", tone: "neutral", icon: RotateCcw },
+  waived: { label: "No Items (৳0)", tone: "neutral", icon: Check },
+  covered_by_host: { label: "Covered by Host", tone: "info", icon: Crown },
+
+  // ── Group Order lifecycle ──
+  locked: { label: "Locked", tone: "info", icon: Lock },
+  awaiting_payment: { label: "Awaiting Payment", tone: "brand", icon: CreditCard },
+  placed: { label: "Placed", tone: "success", icon: CheckCircle2 },
+  expired: { label: "Expired", tone: "danger", icon: Clock },
+  adding_items: { label: "Adding items", tone: "warning", icon: ShoppingCart },
+  ready_status: { label: "Ready", tone: "success", icon: CheckCircle2 },
+  group_order: { label: "Group Order", tone: "brand", icon: Users },
 
   // ── Customer segments ──
   new: { label: "New", tone: "info", icon: Sparkles },

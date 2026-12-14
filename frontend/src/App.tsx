@@ -78,6 +78,15 @@ const TicketDetailPage = lazy(
   () => import('./pages/customer/TicketDetailPage'),
 );
 const OnboardingPage = lazy(() => import('./pages/customer/OnboardingPage'));
+const GroupOrdersListPage = lazy(
+  () => import('./pages/customer/GroupOrdersListPage'),
+);
+const GroupOrderJoinPage = lazy(
+  () => import('./pages/customer/GroupOrderJoinPage'),
+);
+const GroupOrderRoomPage = lazy(
+  () => import('./pages/customer/GroupOrderRoomPage'),
+);
 
 // ── Vendor pages ───────────────────────────────────────────────
 const VendorDashboardPage = lazy(
@@ -292,6 +301,12 @@ function App(): React.ReactElement {
 
                           {/* Cart is accessible to guests and customers */}
                           <Route path="/cart" element={<CartPage />} />
+                          {/* Public group order invite preview & join entry */}
+                          <Route path="/group/join" element={<GroupOrderJoinPage />} />
+                          <Route
+                            path="/group/join/:code"
+                            element={<GroupOrderJoinPage />}
+                          />
 
                           {/* Customer (authenticated) */}
                           <Route element={<ProtectedRoute />}>
@@ -305,6 +320,11 @@ function App(): React.ReactElement {
                             <Route
                               path="/orders/:id"
                               element={<OrderDetailsPage />}
+                            />
+                            <Route path="/group" element={<GroupOrdersListPage />} />
+                            <Route
+                              path="/group/:code"
+                              element={<GroupOrderRoomPage />}
                             />
                             <Route
                               path="/reservations"

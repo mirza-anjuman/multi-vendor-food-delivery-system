@@ -29,6 +29,7 @@ import { Link, useNavigate } from "react-router-dom";
 interface Order {
   _id: string;
   orderNumber: string;
+  groupCartId?: string;
   status: string;
   paymentStatus: string;
   total: number;
@@ -155,7 +156,10 @@ export default function OrdersPage() {
       key: "order",
       header: "Order",
       render: (o) => (
-        <span className="font-mono font-medium text-primary">#{o.orderNumber}</span>
+        <div className="flex items-center gap-1.5">
+          <span className="font-mono font-medium text-primary">#{o.orderNumber}</span>
+          {o.groupCartId && <StatusBadge status="group_order" size="sm" />}
+        </div>
       ),
     },
     { key: "status", header: "Status", render: (o) => <StatusBadge status={o.status} /> },

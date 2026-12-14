@@ -43,6 +43,7 @@ import {
   Search,
   ShoppingBag,
   Star,
+  Users,
   UtensilsCrossed,
   Wallet,
 } from "lucide-react";
@@ -50,6 +51,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useForm } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { z } from "zod";
+import { StartGroupOrderDialog } from "@/components/group/StartGroupOrderDialog";
 import { BookingModal } from "@/components/restaurants/BookingModal";
 import type { Restaurant } from "@/types/restaurant";
 
@@ -205,6 +207,7 @@ const RestaurantDetailsPage: React.FC = () => {
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
 
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -1098,6 +1101,37 @@ const RestaurantDetailsPage: React.FC = () => {
           {/* ── Sidebar: order summary + delivery info ───────────── */}
           <aside className="lg:col-span-1">
             <div className="sticky top-28 space-y-4">
+              {/* Order Together Card */}
+              {(!user || isCustomer) && (
+                <Card className="overflow-hidden border-orange-200 bg-gradient-to-br from-orange-50/80 via-white to-white p-5 shadow-sm">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-orange-500 text-white shadow-md shadow-orange-500/20">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-gray-900">
+                        Order Together
+                      </h3>
+                      <p className="text-xs text-gray-500">
+                        Shared group cart &amp; split bill
+                      </p>
+                    </div>
+                  </div>
+                  <p className="mt-3 text-xs leading-relaxed text-gray-600">
+                    Invite friends with a link or 6-character code, set optional spending caps, and split the bill automatically.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="brand"
+                    onClick={() => setGroupDialogOpen(true)}
+                    className="mt-4 w-full h-11 rounded-xl font-semibold text-xs"
+                  >
+                    <Users className="mr-1.5 h-4 w-4" />
+                    Start Group Order
+                  </Button>
+                </Card>
+              )}
+
               {/* Dine-in Table Reservation Card - ONLY shown when reservationSettings.isEnabled */}
               {restaurant.reservationSettings?.isEnabled && (
                 <Card className="overflow-hidden border-brand-100 bg-gradient-to-br from-brand-50/70 via-white to-white p-5 shadow-sm">
@@ -1238,6 +1272,14 @@ const RestaurantDetailsPage: React.FC = () => {
           onClose={() => setBookingModalOpen(false)}
         />
       )}
+
+      {/* Order Together Modal */}
+      <StartGroupOrderDialog
+        open={groupDialogOpen}
+        onOpenChange={setGroupDialogOpen}
+        restaurantId={restaurant._id}
+        restaurantName={restaurant.name}
+      />
     </div>
   );
 };

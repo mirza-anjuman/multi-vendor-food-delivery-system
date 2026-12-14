@@ -1,3 +1,5 @@
+import { JoinGroupOrderDialog } from "@/components/group/JoinGroupOrderDialog";
+import { StartGroupOrderDialog } from "@/components/group/StartGroupOrderDialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -16,6 +18,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  Users,
 } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -53,6 +56,11 @@ const CartPage: React.FC = () => {
   );
   const [isCheckingAvailability, setIsCheckingAvailability] = useState(true);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  const [groupDialogTarget, setGroupDialogTarget] = useState<{
+    restaurantId: string;
+    restaurantName: string;
+  } | null>(null);
+  const [joinGroupOpen, setJoinGroupOpen] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -214,11 +222,15 @@ const CartPage: React.FC = () => {
           secondaryAction={
             isAuthenticated
               ? {
-                  label: "View Order History",
-                  onClick: () => navigate("/orders"),
+                  label: "Join a Group Order",
+                  onClick: () => setJoinGroupOpen(true),
                 }
               : undefined
           }
+        />
+        <JoinGroupOrderDialog
+          open={joinGroupOpen}
+          onOpenChange={setJoinGroupOpen}
         />
       </div>
     );
@@ -253,15 +265,26 @@ const CartPage: React.FC = () => {
                 </p>
               </div>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={clearCart}
-              className="text-red-500 hover:text-red-600 hover:bg-red-50 text-xs font-medium"
-            >
-              <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-              Clear all
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setJoinGroupOpen(true)}
+                className="text-xs font-medium"
+              >
+                <Users className="h-3.5 w-3.5 mr-1.5" />
+                Join Group
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={clearCart}
+                className="text-red-500 hover:text-red-600 hover:bg-red-50 text-xs font-medium"
+              >
+                <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                Clear all
+              </Button>
+            </div>
           </div>
 
           {(isCheckingAvailability || availabilityError || hasUnavailableItems) && (
@@ -294,18 +317,36 @@ const CartPage: React.FC = () => {
               {itemsByRestaurant.map((group) => (
                 <div key={group.restaurantId}>
                   {/* Restaurant header */}
-                  <Link
-                    to={`/restaurants/${group.restaurantId}`}
-                    className="flex items-center gap-2 mb-3 group"
-                  >
-                    <div className="bg-orange-100 rounded-lg p-1.5">
-                      <Store className="h-4 w-4 text-orange-600" />
-                    </div>
-                    <p className="text-sm font-semibold text-gray-800 group-hover:text-orange-600 transition-colors">
-                      {group.restaurantName}
-                    </p>
-                    <ChevronLeft className="h-3 w-3 text-gray-400 rotate-180 group-hover:text-orange-500 transition-colors" />
-                  </Link>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <Link
+                      to={`/restaurants/${group.restaurantId}`}
+                      className="flex items-center gap-2 group"
+                    >
+                      <div className="bg-orange-100 rounded-lg p-1.5">
+                        <Store className="h-4 w-4 text-orange-600" />
+                      </div>
+                      <p className="text-sm font-semibold text-gray-800 group-hover:text-orange-600 transition-colors">
+                        {group.restaurantName}
+                      </p>
+                      <ChevronLeft className="h-3 w-3 text-gray-400 rotate-180 group-hover:text-orange-500 transition-colors" />
+                    </Link>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="border-orange-200 text-orange-700 hover:bg-orange-50 text-xs"
+                      onClick={() =>
+                        setGroupDialogTarget({
+                          restaurantId: group.restaurantId,
+                          restaurantName: group.restaurantName,
+                        })
+                      }
+                    >
+                      <Users className="h-3.5 w-3.5 mr-1.5" />
+                      Order Together
+                    </Button>
+                  </div>
 
                   <div className="space-y-3">
                     <AnimatePresence mode="popLayout">
@@ -589,6 +630,20 @@ const CartPage: React.FC = () => {
           </div>
         </motion.div>
       </div>
+
+      {groupDialogTarget && (
+        <StartGroupOrderDialog
+          open={Boolean(groupDialogTarget)}
+          onOpenChange={(open) => !open && setGroupDialogTarget(null)}
+          restaurantId={groupDialogTarget.restaurantId}
+          restaurantName={groupDialogTarget.restaurantName}
+          defaultCopyPersonalCart
+        />
+      )}
+      <JoinGroupOrderDialog
+        open={joinGroupOpen}
+        onOpenChange={setJoinGroupOpen}
+      />
     </div>
   );
 };

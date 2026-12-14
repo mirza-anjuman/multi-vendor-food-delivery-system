@@ -8,7 +8,8 @@ export type PaymentPurpose =
   | "wallet_topup"
   | "cod_remittance"
   | "tip"
-  | "reservation_deposit";
+  | "reservation_deposit"
+  | "group_order_payment";
 
 export interface CardDetailsPayload {
   cardNumber: string;
@@ -26,6 +27,9 @@ export interface WalletDetailsPayload {
 export interface InitiatePaymentPayload {
   orderId?: string;
   reservationId?: string;
+  groupCartId?: string;
+  groupShareId?: string;
+  idempotencyKey?: string;
   purpose?: PaymentPurpose;
   amount?: number;
   method?: SupportedPaymentMethod;
@@ -64,6 +68,13 @@ export interface VerifyOtpResponse {
   transactionId?: string;
   message?: string;
   order?: Order;
+  groupOrder?: {
+    inviteCode?: string;
+    status?: string;
+    orderId?: string;
+    refundedAutomatically?: boolean;
+    refundReason?: string;
+  };
 }
 
 export interface WalletTransactionItem {

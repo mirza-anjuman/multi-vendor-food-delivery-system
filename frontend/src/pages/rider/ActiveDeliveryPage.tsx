@@ -266,7 +266,10 @@ const ActiveDeliveryPage: React.FC = () => {
       {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-lg font-bold text-foreground">Active delivery</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-bold text-foreground">Active delivery</h1>
+            {order.groupCartId && <StatusBadge status="group_order" size="sm" />}
+          </div>
           <p className="text-sm text-muted-foreground">
             Order #{order.orderNumber}
           </p>
@@ -401,20 +404,54 @@ const ActiveDeliveryPage: React.FC = () => {
 
       {/* Order summary */}
       <SectionCard
-        title="Order"
+        title={order.groupCartId ? "Group Order Bags (Verify Packing)" : "Order"}
         icon={<Package className="h-4 w-4 text-muted-foreground" />}
       >
-        <ul className="space-y-1.5">
-          {order.items.map((item, i) => (
-            <li
-              key={i}
-              className="flex items-center justify-between text-sm text-foreground"
-            >
-              <span>{item.name}</span>
-              <span className="text-muted-foreground">×{item.quantity}</span>
-            </li>
-          ))}
-        </ul>
+        {order.groupCartId && order.items.some((it) => it.addedBy?.name) ? (
+          <div className="space-y-3">
+            {Array.from(
+              order.items.reduce((acc, item) => {
+                const person = item.addedBy?.name || "Host";
+                const list = acc.get(person) || [];
+                list.push(item);
+                acc.set(person, list);
+                return acc;
+              }, new Map<string, typeof order.items>()),
+            ).map(([personName, personItems]) => (
+              <div
+                key={personName}
+                className="rounded-lg border border-orange-200/80 bg-orange-50/40 p-2.5"
+              >
+                <p className="mb-1 text-xs font-bold text-orange-700">
+                  Bag for {personName}
+                </p>
+                <ul className="space-y-1">
+                  {personItems.map((item, i) => (
+                    <li
+                      key={i}
+                      className="flex items-center justify-between text-sm text-foreground"
+                    >
+                      <span>{item.name}</span>
+                      <span className="text-muted-foreground">×{item.quantity}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <ul className="space-y-1.5">
+            {order.items.map((item, i) => (
+              <li
+                key={i}
+                className="flex items-center justify-between text-sm text-foreground"
+              >
+                <span>{item.name}</span>
+                <span className="text-muted-foreground">×{item.quantity}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-sm">
           <span className="text-muted-foreground">
             {isCod ? "Collect cash" : "Prepaid"}

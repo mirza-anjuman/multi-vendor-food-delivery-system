@@ -7,7 +7,12 @@ import { AuthHeading, OTPInput, SubmitButton } from "@/components/auth";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBlockingLoader } from "@/contexts/LoadingContext";
-import { getPostAuthPath } from "@/hooks/useAuthRedirect";
+import {
+  getPostAuthPath,
+  resolveRequestedRedirect,
+  sanitizeRedirectPath,
+  setPendingRedirect,
+} from "@/hooks/useAuthRedirect";
 import { toast } from "@/lib/toast";
 import authService from "@/services/authService";
 
@@ -20,7 +25,15 @@ const VerifyEmail: React.FC = () => {
   const { run } = useBlockingLoader();
   const [searchParams] = useSearchParams();
 
-  const stateEmail = (location.state as { email?: string } | null)?.email;
+  const locState = location.state as { email?: string; redirect?: string } | null;
+  const stateEmail = locState?.email;
+  const requestedRedirect =
+    sanitizeRedirectPath(locState?.redirect) ||
+    resolveRequestedRedirect(location.search, location.state);
+
+  useEffect(() => {
+    if (requestedRedirect) setPendingRedirect(requestedRedirect);
+  }, [requestedRedirect]);
   const queryEmail = searchParams.get("email");
   const [emailInput, setEmailInput] = useState(stateEmail || queryEmail || "");
   const email = emailInput.trim() || undefined;
@@ -40,7 +53,7 @@ const VerifyEmail: React.FC = () => {
         if (accessToken) localStorage.setItem("accessToken", accessToken);
         if (refreshToken) localStorage.setItem("refreshToken", refreshToken);
         login(user);
-        navigate(getPostAuthPath(user), { replace: true });
+        navigate(getPostAuthPath(user, requestedRedirect), { replace: true });
         return;
       }
       if (response.success) {
@@ -50,7 +63,7 @@ const VerifyEmail: React.FC = () => {
       setStatus("error");
       setErrorMessage(response.message || "Verification failed.");
     },
-    [login, navigate],
+    [login, navigate, requestedRedirect],
   );
 
   // ── Auto-verify from email link ──────────────────────────────
@@ -168,7 +181,16 @@ const VerifyEmail: React.FC = () => {
               <p className="mb-8 text-sm leading-relaxed text-muted-foreground">
                 Your email is confirmed. You can now log in to your account.
               </p>
-              <SubmitButton onClick={() => navigate("/login", { replace: true })}>
+              <SubmitButton
+                onClick={() =>
+                  navigate(
+                    requestedRedirect
+                      ? `/login?redirect=${encodeURIComponent(requestedRedirect)}`
+                      : "/login",
+                    { replace: true },
+                  )
+                }
+              >
                 Continue to login
               </SubmitButton>
             </motion.div>
@@ -274,7 +296,14 @@ const VerifyEmail: React.FC = () => {
       </p>
       <p className="mt-2 text-sm text-muted-foreground">
         Already verified?{" "}
-        <Link to="/login" className="font-medium text-brand-600 hover:text-brand-700">
+        <Link
+          to={
+            requestedRedirect
+              ? `/login?redirect=${encodeURIComponent(requestedRedirect)}`
+              : "/login"
+          }
+          className="font-medium text-brand-600 hover:text-brand-700"
+        >
           Log in
         </Link>
       </p>

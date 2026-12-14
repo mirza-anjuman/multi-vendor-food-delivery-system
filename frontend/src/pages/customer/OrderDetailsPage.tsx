@@ -16,6 +16,7 @@ import reviewService from '@/services/reviewService';
 import riderService from '@/services/riderService';
 import { LiveTrackingPanel } from '@/components/orders/LiveTrackingPanel';
 import type {
+  GroupOrderDetailView,
   Order,
   OrderLiveDriver,
   OrderLiveDriverProfile,
@@ -37,8 +38,10 @@ import {
   Loader2,
   MapPin,
   Package,
+  Receipt,
   RefreshCw,
   Star,
+  Users,
   UtensilsCrossed,
   XCircle,
 } from 'lucide-react';
@@ -127,6 +130,7 @@ const OrderDetailsPage: React.FC = () => {
   const receiptRef = useRef<HTMLDivElement>(null);
 
   const [order, setOrder] = useState<Order | null>(null);
+  const [groupOrderView, setGroupOrderView] = useState<GroupOrderDetailView | null>(null);
   const [liveDriver, setLiveDriver] = useState<OrderLiveDriver | null>(null);
   const [liveDriverProfile, setLiveDriverProfile] =
     useState<OrderLiveDriverProfile | null>(null);
@@ -169,6 +173,7 @@ const OrderDetailsPage: React.FC = () => {
     const res = await orderService.getOrderById(id);
     if (res.success && res.data) {
       setOrder(res.data.order);
+      setGroupOrderView(res.data.groupOrderView ?? null);
       setLiveDriver(res.data.driver ?? null);
       setLiveDriverProfile(res.data.driverProfile ?? null);
       if (res.data.review) {
@@ -203,6 +208,7 @@ const OrderDetailsPage: React.FC = () => {
     const res = await orderService.getOrderById(id);
     if (res.success && res.data) {
       setOrder(res.data.order);
+      setGroupOrderView(res.data.groupOrderView ?? null);
       setLiveDriver(res.data.driver ?? null);
       setLiveDriverProfile(res.data.driverProfile ?? null);
     }
@@ -460,8 +466,13 @@ const OrderDetailsPage: React.FC = () => {
     }
   };
 
+  const isGroupOrder = Boolean(order?.groupCartId || groupOrderView);
+  const isOrderHost = !isGroupOrder || Boolean(groupOrderView?.isHost);
+
   const canCancel =
-    order && (order.status === 'pending' || order.status === 'confirmed');
+    isOrderHost &&
+    order &&
+    (order.status === 'pending' || order.status === 'confirmed');
 
   const restaurantName =
     order && typeof order.restaurantId !== 'string'
@@ -517,11 +528,12 @@ const OrderDetailsPage: React.FC = () => {
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl font-bold text-gray-900">
                 {order.orderNumber}
               </h1>
               <StatusBadge status={order.status} size="sm" />
+              {isGroupOrder && <StatusBadge status="group_order" size="sm" />}
             </div>
             <p className="text-sm text-gray-500">
               Placed on {formatDateTime(order.createdAt)}
@@ -541,7 +553,7 @@ const OrderDetailsPage: React.FC = () => {
                 Cancel
               </Button>
             )}
-            {order.status === 'delivered' && (
+            {isOrderHost && order.status === 'delivered' && (
               <Button
                 variant="outline"
                 size="sm"
@@ -573,18 +585,42 @@ const OrderDetailsPage: React.FC = () => {
             </Button>
           </div>
         </div>
-        {/* Live tracking — map, rider, stage and chat for in-flight orders */}
+        {/* Live tracking — host gets full map + rider/vendor chat; non-host gets privacy-safe status summary */}
         {['confirmed', 'preparing', 'ready', 'picked_up'].includes(
           order.status,
-        ) && (
-          <div className="mb-6">
-            <LiveTrackingPanel
-              order={order}
-              driver={liveDriver}
-              driverProfile={liveDriverProfile}
-            />
-          </div>
-        )}
+        ) &&
+          (isOrderHost ? (
+            <div className="mb-6">
+              <LiveTrackingPanel
+                order={order}
+                driver={liveDriver}
+                driverProfile={liveDriverProfile}
+              />
+            </div>
+          ) : (
+            <Card className="mb-6 p-4 border-orange-200 bg-orange-50/50">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
+                  <Users className="h-4 w-4 text-orange-600" />
+                  <span>
+                    Group Order Live Status
+                    {groupOrderView?.inviteCode ? ` · ${groupOrderView.inviteCode}` : ''}
+                  </span>
+                </div>
+                {liveDriver && (
+                  <span className="text-xs text-gray-600">
+                    Rider: {liveDriver.firstName} {liveDriver.lastName}
+                    {liveDriverProfile?.vehicleType
+                      ? ` (${liveDriverProfile.vehicleType})`
+                      : ''}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-gray-600">
+                Status updates stream live as your order moves to delivery. Full delivery address and host-level order controls remain private to the host.
+              </p>
+            </Card>
+          ))}
 
         <div ref={receiptRef} className="space-y-6">
           {order.status !== 'cancelled' ? (
@@ -642,7 +678,9 @@ const OrderDetailsPage: React.FC = () => {
           )}
 
           <Card className="p-5">
-            <h3 className="text-sm font-medium text-gray-500 mb-3">Items</h3>
+            <h3 className="text-sm font-medium text-gray-500 mb-3">
+              {isGroupOrder ? 'Group Order Items' : 'Items'}
+            </h3>
             <div className="space-y-3">
               {order.items.map((item, idx) => (
                 <div
@@ -658,9 +696,16 @@ const OrderDetailsPage: React.FC = () => {
                       imgClassName="h-10 w-10 rounded-lg object-cover"
                     />
                     <div>
-                      <p className="text-gray-800 font-medium">
-                        {item.quantity}× {item.name}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-gray-800 font-medium">
+                          {item.quantity}× {item.name}
+                        </p>
+                        {item.addedBy?.name && (
+                          <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700">
+                            {item.addedBy.name}
+                          </span>
+                        )}
+                      </div>
                       {item.variants && item.variants.length > 0 && (
                         <p className="text-xs text-gray-500">
                           {item.variants.map((v) => v.name).join(', ')}
@@ -669,7 +714,7 @@ const OrderDetailsPage: React.FC = () => {
                     </div>
                   </div>
                   <span className="font-medium text-gray-900">
-                    {formatCurrency(item.price * item.quantity)}
+                    {formatCurrency(item.itemTotal ?? item.price * item.quantity)}
                   </span>
                 </div>
               ))}
@@ -722,19 +767,139 @@ const OrderDetailsPage: React.FC = () => {
             </div>
           </Card>
 
+          {/* Group Order Per-Person Receipt / Personal Receipt */}
+          {isGroupOrder && groupOrderView && (
+            <Card className="p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+                  <Receipt className="h-4 w-4 text-orange-600" />
+                  {groupOrderView.isHost
+                    ? 'Itemised Receipt by Person'
+                    : 'Your Personal Group Receipt'}
+                </h3>
+                {groupOrderView.paymentMode && (
+                  <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
+                    {groupOrderView.paymentMode === 'split_bill'
+                      ? 'Split Bill'
+                      : 'Host Pays All'}
+                  </span>
+                )}
+              </div>
+
+              {groupOrderView.isHost && groupOrderView.participantBreakdowns ? (
+                <div className="space-y-2.5">
+                  {groupOrderView.participantBreakdowns.map((b) => {
+                    const share = groupOrderView.shares?.find(
+                      (s) => s.participantUserId === b.participantUserId,
+                    );
+                    return (
+                      <div
+                        key={b.participantUserId}
+                        className="rounded-xl border border-gray-100 bg-gray-50/70 p-3 text-xs space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-gray-900 text-sm">
+                            {b.participantName}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {share ? (
+                              <StatusBadge status={share.status} size="sm" />
+                            ) : b.isWaived ? (
+                              <StatusBadge status="waived" size="sm" />
+                            ) : (
+                              <StatusBadge status="covered_by_host" size="sm" />
+                            )}
+                            <span className="font-bold text-gray-900 text-sm tabular-nums">
+                              {formatCurrency(b.total)}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-gray-500">
+                          Items {formatCurrency(b.itemsSubtotal)}
+                          {b.discount > 0 ? ` · Disc -${formatCurrency(b.discount)}` : ''}
+                          {` · Tax ${formatCurrency(b.tax)} · Delivery ${formatCurrency(b.deliveryFee)}`}
+                          {b.tip > 0 ? ` · Tip ${formatCurrency(b.tip)}` : ''}
+                        </p>
+                        {share?.paidByName && (
+                          <p className="text-[11px] text-gray-500">
+                            Paid by: {share.paidByName}
+                            {share.paymentMethod ? ` (${share.paymentMethod.toUpperCase()})` : ''}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : groupOrderView.myReceipt ? (
+                <div className="rounded-xl border border-orange-100 bg-orange-50/40 p-4 text-sm space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-gray-900">Your Share Status</span>
+                    <StatusBadge status={groupOrderView.myReceipt.status} size="sm" />
+                  </div>
+                  <div className="flex justify-between text-xs text-gray-600">
+                    <span>Your items</span>
+                    <span>{formatCurrency(groupOrderView.myReceipt.itemsSubtotal)}</span>
+                  </div>
+                  {groupOrderView.myReceipt.discount > 0 && (
+                    <div className="flex justify-between text-xs text-emerald-700">
+                      <span>Discount share</span>
+                      <span>-{formatCurrency(groupOrderView.myReceipt.discount)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-xs text-gray-600">
+                    <span>Tax share</span>
+                    <span>{formatCurrency(groupOrderView.myReceipt.tax)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-gray-600">
+                    <span>Delivery share</span>
+                    <span>{formatCurrency(groupOrderView.myReceipt.deliveryFee)}</span>
+                  </div>
+                  {groupOrderView.myReceipt.tip > 0 && (
+                    <div className="flex justify-between text-xs text-gray-600">
+                      <span>Tip share</span>
+                      <span>{formatCurrency(groupOrderView.myReceipt.tip)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between border-t border-orange-200 pt-2 font-bold text-gray-900">
+                    <span>Your Total</span>
+                    <span>{formatCurrency(groupOrderView.myReceipt.total)}</span>
+                  </div>
+                  {groupOrderView.myReceipt.transactionId && (
+                    <p className="pt-1 font-mono text-[11px] text-gray-500">
+                      Ref: {groupOrderView.myReceipt.transactionId}
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </Card>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Card className="p-4">
               <p className="text-xs font-medium text-gray-400 uppercase mb-2 flex items-center gap-1">
                 <MapPin className="h-3 w-3" /> Delivery Address
               </p>
-              <p className="text-sm text-gray-800">
-                {order.deliveryAddress.street}
-                {order.deliveryAddress.apartment &&
-                  `, ${order.deliveryAddress.apartment}`}
-              </p>
-              <p className="text-sm text-gray-600">
-                {order.deliveryAddress.area}, {order.deliveryAddress.district}
-              </p>
+              {order.deliveryAddress.street ? (
+                <>
+                  <p className="text-sm text-gray-800">
+                    {order.deliveryAddress.street}
+                    {order.deliveryAddress.apartment &&
+                      `, ${order.deliveryAddress.apartment}`}
+                  </p>
+                  <p className="text-sm text-gray-600">
+                    {order.deliveryAddress.area}, {order.deliveryAddress.district}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm font-medium text-gray-800">
+                    {order.deliveryAddress.area}, {order.deliveryAddress.district}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Full street address is private to the host.
+                  </p>
+                </>
+              )}
             </Card>
             <Card className="p-4">
               <p className="text-xs font-medium text-gray-400 uppercase mb-2 flex items-center gap-1">
@@ -771,7 +936,8 @@ const OrderDetailsPage: React.FC = () => {
                       : order.paymentStatus.toUpperCase()}
                   </span>
                 </div>
-                {order.paymentStatus === 'pending' &&
+                {isOrderHost &&
+                  order.paymentStatus === 'pending' &&
                   order.paymentMethod !== 'cash_on_delivery' &&
                   order.status !== 'cancelled' && (
                     <Button
@@ -847,8 +1013,8 @@ const OrderDetailsPage: React.FC = () => {
             </Card>
           )}
 
-        {/* ── Restaurant Review Section ── */}
-        {order.status === 'delivered' && (reviewSubmitted || existingReview) && (
+        {/* ── Restaurant Review Section (Host only for group orders) ── */}
+        {isOrderHost && order.status === 'delivered' && (reviewSubmitted || existingReview) && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -880,7 +1046,7 @@ const OrderDetailsPage: React.FC = () => {
           </motion.div>
         )}
 
-        {order.status === 'delivered' && !reviewSubmitted && !existingReview && (
+        {isOrderHost && order.status === 'delivered' && !reviewSubmitted && !existingReview && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -965,8 +1131,8 @@ const OrderDetailsPage: React.FC = () => {
           </motion.div>
         )}
 
-        {/* ── Driver Rating Section ── */}
-        {order.status === 'delivered' && (ratingSubmitted || existingDriverRating) && (
+        {/* ── Driver Rating Section (Host only for group orders) ── */}
+        {isOrderHost && order.status === 'delivered' && (ratingSubmitted || existingDriverRating) && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -992,7 +1158,7 @@ const OrderDetailsPage: React.FC = () => {
           </motion.div>
         )}
 
-        {order.status === 'delivered' && !ratingSubmitted && !existingDriverRating && (
+        {isOrderHost && order.status === 'delivered' && !ratingSubmitted && !existingDriverRating && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}

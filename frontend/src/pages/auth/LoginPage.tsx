@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
@@ -21,7 +21,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBlockingLoader } from "@/contexts/LoadingContext";
-import { getPostAuthPath, useRedirectIfAuthenticated } from "@/hooks/useAuthRedirect";
+import {
+  getPostAuthPath,
+  resolveRequestedRedirect,
+  setPendingRedirect,
+  useRedirectIfAuthenticated,
+} from "@/hooks/useAuthRedirect";
 import { applyServerErrors } from "@/lib/formErrors";
 import { toast } from "@/lib/toast";
 import { loginSchema, type LoginFormData } from "@/lib/validation";
@@ -35,6 +40,14 @@ const LoginPage: React.FC = () => {
   const { run } = useBlockingLoader();
 
   useRedirectIfAuthenticated();
+
+  const requestedRedirect = resolveRequestedRedirect(location.search, location.state);
+
+  useEffect(() => {
+    if (requestedRedirect) {
+      setPendingRedirect(requestedRedirect);
+    }
+  }, [requestedRedirect]);
 
   const form = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
@@ -56,7 +69,7 @@ const LoginPage: React.FC = () => {
         if (refreshToken) localStorage.setItem("refreshToken", refreshToken);
         login(user);
         toast.success("Welcome back!", { description: "Redirecting you now…" });
-        navigate(getPostAuthPath(user));
+        navigate(getPostAuthPath(user, requestedRedirect), { replace: true });
       } else {
         applyServerErrors(form, response);
       }
@@ -68,8 +81,9 @@ const LoginPage: React.FC = () => {
   };
 
   const handleSocialLogin = () => {
-    const state = location.state as { from?: string } | null;
-    authService.startGoogleAuth(typeof state?.from === "string" ? state.from : "/");
+    const nextPath = requestedRedirect || "/";
+    if (requestedRedirect) setPendingRedirect(requestedRedirect);
+    authService.startGoogleAuth(nextPath);
   };
 
   return (
@@ -139,7 +153,11 @@ const LoginPage: React.FC = () => {
       <p className="mt-6 text-center text-sm text-muted-foreground">
         Don&apos;t have an account?{" "}
         <Link
-          to="/register"
+          to={
+            requestedRedirect
+              ? `/register?redirect=${encodeURIComponent(requestedRedirect)}`
+              : "/register"
+          }
           className="font-semibold text-brand-600 transition-colors hover:text-brand-700"
         >
           Sign up

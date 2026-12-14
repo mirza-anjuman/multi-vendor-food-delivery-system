@@ -3,7 +3,7 @@
  */
 import httpClient from "@/lib/httpClient";
 import type { ApiResponse } from "@/services/authService";
-import type { Order, CreateOrderPayload, CreateOrderFromCartResponse, OrderReview, OrderDriverRating, OrderLiveDriver, OrderLiveDriverProfile } from "@/types/order";
+import type { Order, CreateOrderPayload, CreateOrderFromCartResponse, OrderReview, OrderDriverRating, OrderLiveDriver, OrderLiveDriverProfile, GroupOrderDetailView } from "@/types/order";
 
 interface OrderListData {
   orders: Order[];
@@ -105,6 +105,7 @@ const orderService = {
       driverRating: OrderDriverRating | null;
       driver?: OrderLiveDriver | null;
       driverProfile?: OrderLiveDriverProfile | null;
+      groupOrderView?: GroupOrderDetailView;
     }>
   > {
     try {
@@ -115,6 +116,7 @@ const orderService = {
           driverRating: OrderDriverRating | null;
           driver?: OrderLiveDriver | null;
           driverProfile?: OrderLiveDriverProfile | null;
+          groupOrderView?: GroupOrderDetailView;
         }>
       >(`/api/orders/${orderId}`);
       return response.data;
@@ -125,6 +127,7 @@ const orderService = {
         driverRating: OrderDriverRating | null;
         driver?: OrderLiveDriver | null;
         driverProfile?: OrderLiveDriverProfile | null;
+        groupOrderView?: GroupOrderDetailView;
       }>;
     }
   },

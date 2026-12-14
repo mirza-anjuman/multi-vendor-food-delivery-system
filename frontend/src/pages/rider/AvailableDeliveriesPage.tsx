@@ -1,4 +1,4 @@
-import { EmptyState, PageHeader } from "@/components/rider";
+import { EmptyState, PageHeader, StatusBadge } from "@/components/rider";
 import { Button } from "@/components/ui/button";
 import { useRider } from "@/contexts/RiderContext";
 import { toast } from "@/lib/toast";
@@ -194,9 +194,14 @@ const AvailableDeliveriesPage: React.FC = () => {
                     <Store className="h-5 w-5" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold text-foreground">
-                      {restaurant?.name ?? "Restaurant"}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate font-semibold text-foreground">
+                        {restaurant?.name ?? "Restaurant"}
+                      </p>
+                      {order.groupCartId && (
+                        <StatusBadge status="group_order" size="sm" />
+                      )}
+                    </div>
                     <p className="flex items-center gap-1 text-xs text-muted-foreground">
                       <Clock className="h-3 w-3" />
                       Ready at {fmtTime(order.createdAt)}

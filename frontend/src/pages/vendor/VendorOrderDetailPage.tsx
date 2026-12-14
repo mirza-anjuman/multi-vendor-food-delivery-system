@@ -181,6 +181,9 @@ const VendorOrderDetailPage: React.FC = () => {
         subtitle={
           <>
             <StatusBadge status={order.status} size="sm" />
+            {order.groupCartId && (
+              <StatusBadge status="group_order" size="sm" />
+            )}
             <span className="inline-flex items-center gap-1 text-muted-foreground">
               <Clock className="h-3.5 w-3.5" />
               {formatDateTime(order.createdAt)}
@@ -337,39 +340,92 @@ const VendorOrderDetailPage: React.FC = () => {
           className="lg:col-span-2"
         >
           <SectionCard
-            title="Order Items"
+            title={order.groupCartId ? 'Group Order Packing List' : 'Order Items'}
             icon={<Package className="h-5 w-5" />}
           >
-            <div className="divide-y divide-border">
-              {order.items?.map((item, idx) => {
-                const itemName = item.menuItem?.name || item.name || 'Item';
-                return (
-                  <div key={idx} className="flex items-center gap-4 py-3">
-                    <FoodImage
-                      name={itemName}
-                      src={item.image}
-                      aspectRatio="1/1"
-                      className="h-12 w-12 shrink-0 rounded-lg"
-                      imgClassName="h-12 w-12 rounded-lg object-cover"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-foreground">
-                        <span className="text-primary font-semibold mr-1.5">{item.quantity}×</span>
-                        {itemName}
-                      </p>
-                      {item.specialInstructions && (
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                          Note: {item.specialInstructions}
-                        </p>
-                      )}
-                    </div>
-                    <p className="font-medium text-foreground">
-                      {formatCurrency(item.price * item.quantity)}
+            {order.groupCartId && order.items?.some((it) => it.addedBy?.name) ? (
+              <div className="space-y-4">
+                {Array.from(
+                  order.items.reduce((acc, item) => {
+                    const person = item.addedBy?.name || 'Host';
+                    const list = acc.get(person) || [];
+                    list.push(item);
+                    acc.set(person, list);
+                    return acc;
+                  }, new Map<string, typeof order.items>()),
+                ).map(([personName, personItems]) => (
+                  <div
+                    key={personName}
+                    className="rounded-xl border border-orange-200/80 bg-orange-50/30 p-3"
+                  >
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wide text-orange-700">
+                      Bag for {personName} ({personItems.reduce((s, i) => s + i.quantity, 0)} items)
                     </p>
+                    <div className="divide-y divide-border/70">
+                      {personItems.map((item, idx) => {
+                        const itemName = item.menuItem?.name || item.name || 'Item';
+                        return (
+                          <div key={idx} className="flex items-center gap-3 py-2.5 first:pt-1 last:pb-1">
+                            <FoodImage
+                              name={itemName}
+                              src={item.image}
+                              aspectRatio="1/1"
+                              className="h-10 w-10 shrink-0 rounded-lg"
+                              imgClassName="h-10 w-10 rounded-lg object-cover"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className="font-medium text-foreground text-sm">
+                                <span className="text-primary font-semibold mr-1.5">{item.quantity}×</span>
+                                {itemName}
+                              </p>
+                              {item.specialInstructions && (
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  Note: {item.specialInstructions}
+                                </p>
+                              )}
+                            </div>
+                            <p className="font-medium text-foreground text-sm">
+                              {formatCurrency(item.itemTotal ?? item.price * item.quantity)}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="divide-y divide-border">
+                {order.items?.map((item, idx) => {
+                  const itemName = item.menuItem?.name || item.name || 'Item';
+                  return (
+                    <div key={idx} className="flex items-center gap-4 py-3">
+                      <FoodImage
+                        name={itemName}
+                        src={item.image}
+                        aspectRatio="1/1"
+                        className="h-12 w-12 shrink-0 rounded-lg"
+                        imgClassName="h-12 w-12 rounded-lg object-cover"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-foreground">
+                          <span className="text-primary font-semibold mr-1.5">{item.quantity}×</span>
+                          {itemName}
+                        </p>
+                        {item.specialInstructions && (
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            Note: {item.specialInstructions}
+                          </p>
+                        )}
+                      </div>
+                      <p className="font-medium text-foreground">
+                        {formatCurrency(item.price * item.quantity)}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className="mt-4 space-y-2 border-t border-border pt-4 text-sm">
               <div className="flex justify-between text-muted-foreground">
                 <span>Subtotal</span>

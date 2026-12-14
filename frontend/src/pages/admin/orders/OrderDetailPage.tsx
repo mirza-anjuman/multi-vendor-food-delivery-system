@@ -48,6 +48,25 @@ interface OrderItem {
   quantity: number;
   price: number;
   totalPrice: number;
+  addedBy?: { userId: string; name: string };
+}
+interface AdminGroupShare {
+  _id: string;
+  participantUserId: string;
+  participantName: string;
+  total: number;
+  status: string;
+  paidByName?: string;
+  paymentMethod?: string;
+  transactionId?: string;
+  paidAt?: string;
+  refundedAt?: string;
+}
+interface AdminGroupSummary {
+  groupCartId: string;
+  inviteCode?: string;
+  paymentMode?: string;
+  shares: AdminGroupShare[];
 }
 interface OrderDetail {
   _id: string;
@@ -103,6 +122,7 @@ export default function OrderDetailPage() {
   const { joinOrderRoom, leaveOrderRoom, orderLocations, orderStages, orderEtas } =
     useSocketContext();
   const [order, setOrder] = useState<OrderDetail | null>(null);
+  const [groupSummary, setGroupSummary] = useState<AdminGroupSummary | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<"cancel" | "refund" | "override" | "reassign" | null>(null);
@@ -124,7 +144,15 @@ export default function OrderDetailPage() {
     setLoading(true);
     try {
       const res = await adminService.getOrder(id);
-      const payload = (res.data as { data: { order: Record<string, unknown>; auditHistory: AuditEntry[] } }).data;
+      const payload = (
+        res.data as {
+          data: {
+            order: Record<string, unknown>;
+            auditHistory: AuditEntry[];
+            groupSummary?: AdminGroupSummary;
+          };
+        }
+      ).data;
       const o = payload.order;
       const c = o.customerId as Record<string, unknown> | undefined;
       const r = o.restaurantId as Record<string, unknown> | undefined;
@@ -186,11 +214,13 @@ export default function OrderDetailPage() {
           quantity: i.quantity as number,
           price: i.price as number,
           totalPrice: (i.itemTotal ?? i.totalPrice) as number,
+          addedBy: i.addedBy as OrderItem["addedBy"],
         })),
         deliveryAddress: o.deliveryAddress as OrderDetail["deliveryAddress"],
         statusHistory: o.statusHistory as OrderDetail["statusHistory"],
         refundLineItems: o.refundLineItems as OrderDetail["refundLineItems"],
       });
+      setGroupSummary(payload.groupSummary ?? null);
       setAudit(payload.auditHistory ?? []);
     } catch {
       toast.error("Failed to load order");
@@ -332,6 +362,7 @@ export default function OrderDetailPage() {
           <>
             <StatusBadge status={order.status} />
             <StatusBadge status={order.paymentStatus} size="sm" />
+            {groupSummary && <StatusBadge status="group_order" size="sm" />}
           </>
         }
         actions={
@@ -518,7 +549,14 @@ export default function OrderDetailPage() {
                   />
                 </div>
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
+                    {item.addedBy?.name && (
+                      <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700">
+                        {item.addedBy.name}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-muted-foreground">
                     ×{item.quantity} · {formatCurrency(item.price)} each
                   </p>
@@ -564,6 +602,44 @@ export default function OrderDetailPage() {
           </div>
         </div>
       </SectionCard>
+
+      {groupSummary && (
+        <SectionCard
+          title="Group Payment Shares"
+          description={`Invite ${groupSummary.inviteCode || "—"} · ${groupSummary.paymentMode === "split_bill" ? "Split Bill" : "Host Pays All"}`}
+          flush
+        >
+          {groupSummary.shares.length === 0 ? (
+            <p className="px-5 py-4 text-sm text-muted-foreground">
+              No individual payment shares recorded (Host Pays All / COD).
+            </p>
+          ) : (
+            <div className="divide-y divide-border">
+              {groupSummary.shares.map((s) => (
+                <div
+                  key={s._id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-foreground">{s.participantName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {s.paidByName ? `Paid by ${s.paidByName}` : "Unpaid"}
+                      {s.paymentMethod ? ` · ${s.paymentMethod.toUpperCase()}` : ""}
+                      {s.transactionId ? ` · ${s.transactionId}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <StatusBadge status={s.status} size="sm" />
+                    <span className="font-semibold text-foreground tabular-nums">
+                      {formatCurrency(s.total)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SectionCard title={<span className="flex items-center gap-2"><Clock className="h-4 w-4" /> Status Timeline</span>}>

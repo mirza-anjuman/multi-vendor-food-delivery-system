@@ -200,9 +200,14 @@ const OrdersPage: React.FC = () => {
                           <Package className="h-5 w-5 text-orange-600" />
                         </div>
                         <div className="min-w-0">
-                          <p className="font-medium text-gray-900 truncate">
-                            {order.orderNumber}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-medium text-gray-900 truncate">
+                              {order.orderNumber}
+                            </p>
+                            {order.groupCartId && (
+                              <StatusBadge status="group_order" size="sm" />
+                            )}
+                          </div>
                           <p className="text-xs text-gray-500 flex items-center gap-1">
                             <Clock className="h-3 w-3" />
                             {formatDateTime(order.createdAt)}

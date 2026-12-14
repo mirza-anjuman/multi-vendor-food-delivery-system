@@ -1,5 +1,6 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
+import { sanitizeRedirectPath } from "@/hooks/useAuthRedirect";
 import { cn } from "@/utils/cn";
 
 interface AuthTabsProps {
@@ -16,6 +17,11 @@ const TABS = [
  * register pages. Pill style instead of the old underline tabs.
  */
 export function AuthTabs({ active }: AuthTabsProps) {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const redirect = sanitizeRedirectPath(params.get("redirect"));
+  const suffix = redirect ? `?redirect=${encodeURIComponent(redirect)}` : "";
+
   return (
     <div className="mb-6 grid grid-cols-2 gap-1 rounded-xl bg-muted p-1">
       {TABS.map((tab) => {
@@ -23,7 +29,8 @@ export function AuthTabs({ active }: AuthTabsProps) {
         return (
           <Link
             key={tab.key}
-            to={tab.to}
+            to={`${tab.to}${suffix}`}
+            state={location.state}
             aria-current={isActive ? "page" : undefined}
             className={cn(
               "rounded-lg py-2 text-center text-sm font-semibold transition-all",

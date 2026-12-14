@@ -33,6 +33,9 @@ export interface UnifiedPaymentModalProps {
   purpose?: PaymentPurpose;
   orderId?: string;
   reservationId?: string;
+  groupCartId?: string;
+  groupShareId?: string;
+  idempotencyKey?: string;
   title?: string;
   description?: string;
   defaultMethod?: SupportedPaymentMethod;
@@ -56,6 +59,9 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
   purpose = 'order_payment',
   orderId,
   reservationId,
+  groupCartId,
+  groupShareId,
+  idempotencyKey,
   title,
   description,
   defaultMethod = 'bkash',
@@ -151,6 +157,9 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
           .initiateSession({
             orderId,
             reservationId,
+            groupCartId,
+            groupShareId,
+            idempotencyKey,
             purpose,
             amount,
             method: savedPaymentMethodId ? undefined : targetMethod,
@@ -203,7 +212,7 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
       setSession(null);
       setStep('select');
     }
-  }, [open, autoInitiate, defaultMethod, savedPaymentMethodId, initialCardData, initialWalletData, orderId, purpose, amount, showWalletOption, onSuccess]);
+  }, [open, autoInitiate, defaultMethod, savedPaymentMethodId, initialCardData, initialWalletData, orderId, reservationId, groupCartId, groupShareId, idempotencyKey, purpose, amount, showWalletOption, onSuccess]);
 
   // Validation before submission
   const validateForm = (): boolean => {
@@ -262,6 +271,9 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
       const res = await paymentService.initiateSession({
         orderId,
         reservationId,
+        groupCartId,
+        groupShareId,
+        idempotencyKey,
         purpose,
         amount,
         method: activeSaved ? undefined : method,
@@ -323,6 +335,19 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
         return;
       }
 
+      if (res.data.groupOrder?.refundedAutomatically) {
+        const reason =
+          res.data.groupOrder.refundReason ||
+          'This group order was cancelled or expired. Your payment was automatically refunded.';
+        setCompletedTxnId(res.data.transactionId);
+        setResultStatus('failed');
+        setResultMessage(reason);
+        setStep('result');
+        toast.info('Payment automatically refunded', { description: reason });
+        onSuccess(res.data.transactionId || session.sessionId, res.data);
+        return;
+      }
+
       setCompletedTxnId(res.data.transactionId);
       setResultStatus('success');
       setStep('result');
@@ -357,6 +382,8 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
       ? 'Add In-App Balance'
       : purpose === 'cod_remittance'
       ? 'Remit Physical COD Cash'
+      : purpose === 'group_order_payment'
+      ? 'Pay Group Order Share'
       : 'Complete Payment');
 
   return (

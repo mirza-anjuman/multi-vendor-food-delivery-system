@@ -11,6 +11,8 @@ export function getNotificationLink(
 ): string | null {
   const data = notification.data ?? {};
   const orderId = typeof data.orderId === "string" ? data.orderId : undefined;
+  const groupInviteCode =
+    typeof data.groupInviteCode === "string" ? data.groupInviteCode : undefined;
   const ticketId = typeof data.ticketId === "string" ? data.ticketId : undefined;
 
   if (orderId) {
@@ -25,6 +27,10 @@ export function getNotificationLink(
       default:
         return `/orders/${orderId}`;
     }
+  }
+
+  if (groupInviteCode) {
+    return `/group/${groupInviteCode}`;
   }
 
   if (ticketId) {

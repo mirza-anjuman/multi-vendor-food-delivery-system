@@ -10,6 +10,11 @@ export interface OrderItem {
   addons?: { addonId?: string; name: string; price: number }[];
   specialInstructions?: string;
   itemTotal: number;
+  addedBy?: {
+    userId: string;
+    name: string;
+    avatar?: string;
+  };
 }
 
 export interface DeliveryAddress {
@@ -104,6 +109,15 @@ export interface Order {
   customerId: string;
   restaurantId: string | OrderRestaurant;
   groupOrderId?: string;
+  groupCartId?: string;
+  groupInviteCode?: string;
+  groupPaymentMode?: 'host_pays' | 'split_bill';
+  participantIds?: string[];
+  groupParticipants?: Array<{
+    userId: string;
+    name: string;
+    avatar?: string;
+  }>;
   driverId?: string;
   items: OrderItem[];
   deliveryAddress: DeliveryAddress;
@@ -178,6 +192,63 @@ export interface OrderDriverRating {
   comment?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GroupOrderParticipantBreakdown {
+  participantUserId: string;
+  participantName: string;
+  participantAvatar?: string;
+  itemsSubtotal: number;
+  discount: number;
+  tax: number;
+  deliveryFee: number;
+  tip: number;
+  total: number;
+  isWaived?: boolean;
+}
+
+export interface GroupOrderShareSummary {
+  _id: string;
+  participantUserId: string;
+  participantName: string;
+  participantAvatar?: string;
+  itemsSubtotal: number;
+  discount: number;
+  tax: number;
+  deliveryFee: number;
+  tip: number;
+  total: number;
+  status: string;
+  paidByName?: string;
+  paidAt?: string;
+  refundedAt?: string;
+  paymentMethod?: string;
+  transactionId?: string;
+}
+
+export interface GroupOrderMyReceipt {
+  itemsSubtotal: number;
+  discount: number;
+  tax: number;
+  deliveryFee: number;
+  tip: number;
+  total: number;
+  status: string;
+  paidByName?: string;
+  paidAt?: string;
+  refundedAt?: string;
+  paymentMethod?: string;
+  transactionId?: string;
+}
+
+export interface GroupOrderDetailView {
+  isHost: boolean;
+  inviteCode?: string;
+  paymentMode?: 'host_pays' | 'split_bill';
+  participantBreakdowns?: GroupOrderParticipantBreakdown[];
+  shares?: GroupOrderShareSummary[];
+  myItems?: OrderItem[];
+  myReceipt?: GroupOrderMyReceipt | null;
 }
 
 export interface CreateOrderPayload {

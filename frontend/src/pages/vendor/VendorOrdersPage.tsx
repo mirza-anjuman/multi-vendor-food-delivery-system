@@ -157,7 +157,7 @@ const OrderCard: React.FC<{
         onClick={onToggleExpand}
       >
         <div className="min-w-0 flex-1">
-          <div className="mb-1 flex items-center gap-2">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
             <Link
               to={`/vendor/orders/${order._id}`}
               className="text-sm font-semibold text-primary hover:underline"
@@ -166,6 +166,9 @@ const OrderCard: React.FC<{
               {order.orderNumber}
             </Link>
             <StatusBadge status={order.status} size="sm" />
+            {order.groupCartId && (
+              <StatusBadge status="group_order" size="sm" />
+            )}
             {LIVE_STATUSES.includes(order.status) && (
               <ElapsedTimer createdAt={order.createdAt} />
             )}
@@ -221,6 +224,11 @@ const OrderCard: React.FC<{
                     <span className="font-medium text-foreground">
                       {item.quantity}x {item.name}
                     </span>
+                    {item.addedBy?.name && (
+                      <span className="ml-2 inline-flex items-center rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800">
+                        Pack for: {item.addedBy.name}
+                      </span>
+                    )}
                     {item.variants && item.variants.length > 0 && (
                       <span className="ml-1 text-muted-foreground">
                         ({item.variants.map((v) => v.name).join(", ")})

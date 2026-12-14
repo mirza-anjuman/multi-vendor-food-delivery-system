@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
-import { getPostAuthPath } from "@/hooks/useAuthRedirect";
+import { getPostAuthPath, sanitizeRedirectPath, setPendingRedirect } from "@/hooks/useAuthRedirect";
 import { Loader2 } from "lucide-react";
 
 export interface ProtectedRouteProps {
@@ -37,6 +37,20 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   }
 
   if (!isAuthenticated || !user) {
+    const requestedPath = sanitizeRedirectPath(
+      `${location.pathname}${location.search}${location.hash}`,
+    );
+    if (requestedPath && requestedPath !== "/") {
+      setPendingRedirect(requestedPath);
+      const sep = loginPath.includes("?") ? "&" : "?";
+      return (
+        <Navigate
+          to={`${loginPath}${sep}redirect=${encodeURIComponent(requestedPath)}`}
+          state={{ from: location }}
+          replace
+        />
+      );
+    }
     return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 

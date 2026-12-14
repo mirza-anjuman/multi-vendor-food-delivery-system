@@ -58,6 +58,8 @@ export interface GeoPoint {
 export interface RiderOrder {
   _id: string;
   orderNumber: string;
+  groupCartId?: string;
+  groupInviteCode?: string;
   restaurantId: {
     _id: string;
     name: string;
@@ -78,7 +80,11 @@ export interface RiderOrder {
     fullAddress?: string;
     coordinates?: GeoPoint;
   };
-  items: { name: string; quantity: number }[];
+  items: {
+    name: string;
+    quantity: number;
+    addedBy?: { userId: string; name: string };
+  }[];
   deliveryFee: number;
   deliveryFeeOriginal?: number;
   deliveryFeeDiscount?: number;
