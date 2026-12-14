@@ -14,11 +14,11 @@ export type GroupCartStatus =
 export type GroupPaymentMode = "host_pays" | "split_bill";
 
 export type GroupShareStatus =
-  | "UNPAID"
-  | "PROCESSING"
-  | "PAID"
-  | "WAIVED"
-  | "REFUNDED";
+  | "unpaid"
+  | "processing"
+  | "paid"
+  | "waived"
+  | "refunded";
 
 export interface GroupDeliveryAddressFull {
   street: string;

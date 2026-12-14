@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
+import { UtensilsCrossed } from 'lucide-react';
 import { resolveFoodImage, getGenericFoodPlaceholder } from '@/utils/foodImage';
 import { cn } from '@/utils/cn';
 
@@ -27,19 +28,21 @@ export const FoodImage: React.FC<FoodImageProps> = memo(({
   const canonicalFallback = useMemo(() => resolveFoodImage(name), [name]);
   const genericPlaceholder = useMemo(() => getGenericFoodPlaceholder(), []);
 
-  // Track if primary image failed or if fallback failed
+  // Track if primary image failed or if fallbacks failed
   const [primaryFailed, setPrimaryFailed] = useState(false);
   const [fallbackFailed, setFallbackFailed] = useState(false);
+  const [genericFailed, setGenericFailed] = useState(false);
 
   // Reset failures if src changes
   useEffect(() => {
     setPrimaryFailed(false);
     setFallbackFailed(false);
+    setGenericFailed(false);
   }, [rawSrc, name]);
 
   const hasPrimary = Boolean(rawSrc && rawSrc.trim());
 
-  let activeSrc: string;
+  let activeSrc: string | null;
   let isUsingFallback = false;
 
   if (hasPrimary && !primaryFailed) {
@@ -47,8 +50,11 @@ export const FoodImage: React.FC<FoodImageProps> = memo(({
   } else if (canonicalFallback && !fallbackFailed) {
     activeSrc = canonicalFallback.src;
     isUsingFallback = true;
-  } else {
+  } else if (!genericFailed) {
     activeSrc = genericPlaceholder;
+    isUsingFallback = true;
+  } else {
+    activeSrc = null;
     isUsingFallback = true;
   }
 
@@ -57,6 +63,8 @@ export const FoodImage: React.FC<FoodImageProps> = memo(({
       setPrimaryFailed(true);
     } else if (canonicalFallback && !fallbackFailed) {
       setFallbackFailed(true);
+    } else if (!genericFailed) {
+      setGenericFailed(true);
     }
   };
 
@@ -70,18 +78,28 @@ export const FoodImage: React.FC<FoodImageProps> = memo(({
       : '';
 
   return (
-    <div className={cn('relative overflow-hidden bg-gray-100 flex items-center justify-center select-none', aspectClass, className)}>
-      <img
-        src={activeSrc}
-        alt={alt || name || 'Food item'}
-        loading={loading}
-        decoding={decoding}
-        onError={handleImageError}
-        className={cn('w-full h-full object-cover transition-opacity duration-200', imgClassName)}
-        {...props}
-      />
+    <div className={cn('relative overflow-hidden bg-orange-50/60 flex items-center justify-center select-none', aspectClass, className)}>
+      {activeSrc ? (
+        <img
+          src={activeSrc}
+          alt={alt || name || 'Food item'}
+          loading={loading}
+          decoding={decoding}
+          onError={handleImageError}
+          className={cn('w-full h-full object-cover transition-opacity duration-200', imgClassName)}
+          {...props}
+        />
+      ) : (
+        <div
+          role="img"
+          aria-label={alt || name || 'Food item'}
+          className="flex h-full w-full items-center justify-center bg-gradient-to-br from-orange-50 to-amber-100/70 text-orange-400"
+        >
+          <UtensilsCrossed className="h-1/3 w-1/3 min-h-[18px] min-w-[18px] max-h-8 max-w-8" aria-hidden="true" />
+        </div>
+      )}
 
-      {showFallbackBadge && isUsingFallback && (
+      {showFallbackBadge && isUsingFallback && activeSrc && (
         <span
           className="absolute bottom-2 right-2 bg-black/60 backdrop-blur-xs text-white text-[10px] px-1.5 py-0.5 rounded font-medium select-none pointer-events-none z-10"
           title="Sample photo for this dish"

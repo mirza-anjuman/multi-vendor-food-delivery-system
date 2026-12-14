@@ -43,7 +43,7 @@ export const GroupSplitPaymentBoard: React.FC<GroupSplitPaymentBoardProps> = ({
     [shares],
   );
   const paidCount = useMemo(
-    () => nonZeroShares.filter((s) => s.status === "PAID").length,
+    () => nonZeroShares.filter((s) => s.status === "paid").length,
     [nonZeroShares],
   );
 
@@ -141,7 +141,7 @@ export const GroupSplitPaymentBoard: React.FC<GroupSplitPaymentBoardProps> = ({
                     </Button>
                   )}
 
-                  {share.status === "PAID" && (
+                  {share.status === "paid" && (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                       <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                       {share.paidByName && share.paidByUserId !== share.participantUserId
@@ -152,7 +152,7 @@ export const GroupSplitPaymentBoard: React.FC<GroupSplitPaymentBoardProps> = ({
                 </div>
               </div>
 
-              {share.status === "PROCESSING" && (
+              {share.status === "processing" && (
                 <p className="text-[11px] text-blue-700">
                   Payment session in progress. If abandoned, the lock clears automatically after expiry.
                 </p>

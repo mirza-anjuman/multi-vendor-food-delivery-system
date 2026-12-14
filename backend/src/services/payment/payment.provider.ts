@@ -359,8 +359,12 @@ export class LocalPaymentProvider implements IPaymentProvider {
 
     if (!session.otp || session.otp !== inputOtp.trim()) {
       session.otpAttempts += 1;
-      await session.save();
       const attemptsLeft = session.maxOtpAttempts - session.otpAttempts;
+      if (attemptsLeft <= 0) {
+        session.status = 'failed';
+        session.failureReason = 'Maximum OTP attempts exceeded';
+      }
+      await session.save();
       throw new ValidationError(
         attemptsLeft > 0
           ? `Incorrect OTP. ${attemptsLeft} attempt(s) remaining.`

@@ -69,8 +69,10 @@ export interface VerifyOtpResponse {
   message?: string;
   order?: Order;
   groupOrder?: {
-    inviteCode?: string;
-    status?: string;
+    groupCartId?: string;
+    shareId?: string;
+    groupStatus?: string;
+    shareStatus?: string;
     orderId?: string;
     refundedAutomatically?: boolean;
     refundReason?: string;

@@ -353,13 +353,15 @@ const VendorOrderDetailPage: React.FC = () => {
                     acc.set(person, list);
                     return acc;
                   }, new Map<string, typeof order.items>()),
-                ).map(([personName, personItems]) => (
+                ).map(([personName, personItems]) => {
+                  const personQty = personItems.reduce((s, i) => s + i.quantity, 0);
+                  return (
                   <div
                     key={personName}
                     className="rounded-xl border border-orange-200/80 bg-orange-50/30 p-3"
                   >
                     <p className="mb-2 text-xs font-bold uppercase tracking-wide text-orange-700">
-                      Bag for {personName} ({personItems.reduce((s, i) => s + i.quantity, 0)} items)
+                      Bag for {personName} ({personQty} {personQty === 1 ? 'item' : 'items'})
                     </p>
                     <div className="divide-y divide-border/70">
                       {personItems.map((item, idx) => {
@@ -392,7 +394,8 @@ const VendorOrderDetailPage: React.FC = () => {
                       })}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="divide-y divide-border">

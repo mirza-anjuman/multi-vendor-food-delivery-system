@@ -913,7 +913,7 @@ const OrderDetailsPage: React.FC = () => {
               ) : (
                 <p className="text-sm text-gray-800 capitalize flex items-center gap-2">
                   <CreditCard className="h-4 w-4 text-primary" />
-                  {order.paymentMethod}
+                  {order.paymentMethod.replace(/_/g, ' ')}
                 </p>
               )}
               <div className="mt-2 flex items-center justify-between">

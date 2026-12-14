@@ -196,7 +196,7 @@ const GroupOrderJoinPage: React.FC = () => {
                 <p className="text-xs font-semibold uppercase tracking-wide text-orange-600">
                   Order Together Invite
                 </p>
-                <h1 className="truncate text-xl font-bold text-foreground">
+                <h1 className="break-words text-xl font-bold leading-snug text-foreground">
                   {preview.restaurantName}
                 </h1>
                 <p className="text-xs text-muted-foreground">

@@ -113,10 +113,16 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
   const [resultMessage, setResultMessage] = useState<string | undefined>();
   const [completedTxnId, setCompletedTxnId] = useState<string | undefined>();
   const autoInitiatedRef = React.useRef(false);
-
-  // Handle open / auto-initiate
+  const wasOpenRef = React.useRef(false);
+  const onSuccessRef = React.useRef(onSuccess);
   useEffect(() => {
-    if (open) {
+    onSuccessRef.current = onSuccess;
+  }, [onSuccess]);
+
+  // Handle open / close transitions only (never reset step on parent re-renders while open)
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
       if (defaultMethod) setMethod(defaultMethod);
       if (initialCardData) setCardData(initialCardData);
       if (initialWalletData) setWalletData(initialWalletData);
@@ -192,7 +198,7 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
               setCompletedTxnId(sess.transactionId);
               setResultStatus('success');
               setStep('result');
-              onSuccess(sess.transactionId || `TXN-${Date.now()}`, sess);
+              onSuccessRef.current(sess.transactionId || `TXN-${Date.now()}`, sess);
             }
           })
           .catch((err: any) => {
@@ -207,12 +213,13 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
       } else if (!autoInitiate) {
         setStep('select');
       }
-    } else {
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
       autoInitiatedRef.current = false;
       setSession(null);
       setStep('select');
     }
-  }, [open, autoInitiate, defaultMethod, savedPaymentMethodId, initialCardData, initialWalletData, orderId, reservationId, groupCartId, groupShareId, idempotencyKey, purpose, amount, showWalletOption, onSuccess]);
+  }, [open, autoInitiate, defaultMethod, savedPaymentMethodId, initialCardData, initialWalletData, orderId, reservationId, groupCartId, groupShareId, idempotencyKey, purpose, amount, showWalletOption]);
 
   // Validation before submission
   const validateForm = (): boolean => {

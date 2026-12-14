@@ -85,6 +85,9 @@ const GroupOrderRoomPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [errorStatusCode, setErrorStatusCode] = useState<number | undefined>();
   const [staleConflictMsg, setStaleConflictMsg] = useState<string | null>(null);
+  const [browserOffline, setBrowserOffline] = useState<boolean>(
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
 
   // Action loading flags
   const [addingItemId, setAddingItemId] = useState<string | null>(null);
@@ -172,6 +175,24 @@ const GroupOrderRoomPage: React.FC = () => {
       void fetchGroup(true);
     }
   }, [reconnectCount, inviteCode, fetchGroup]);
+
+  // Also refetch immediately when browser network comes back online
+  useEffect(() => {
+    if (!inviteCode) return;
+    const handleOnline = () => {
+      setBrowserOffline(false);
+      void fetchGroup(true);
+    };
+    const handleOffline = () => {
+      setBrowserOffline(true);
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [inviteCode, fetchGroup]);
 
   const handleMutationError = useCallback(
     (res: { message?: string; statusCode?: number }, fallback: string) => {
@@ -494,7 +515,7 @@ const GroupOrderRoomPage: React.FC = () => {
   const isExpired = groupCart.status === "EXPIRED";
   const isTerminal = isPlaced || isCancelled || isExpired;
 
-  const refundedShares = shares.filter((s) => s.status === "REFUNDED");
+  const refundedShares = shares.filter((s) => s.status === "refunded");
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:py-8 space-y-5">
@@ -508,13 +529,13 @@ const GroupOrderRoomPage: React.FC = () => {
         </Button>
 
         <div className="flex items-center gap-2">
-          {(!isConnected || connectionFailed) && !isTerminal && (
+          {(browserOffline || !isConnected || connectionFailed) && !isTerminal && (
             <span
               role="status"
               className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800"
             >
               <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
-              Reconnecting live sync…
+              {browserOffline ? "Offline — will resync on reconnect" : "Reconnecting live sync…"}
             </span>
           )}
           <Button
@@ -571,7 +592,7 @@ const GroupOrderRoomPage: React.FC = () => {
             )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-xl font-bold text-foreground sm:text-2xl">
+                <h1 className="break-words text-xl font-bold leading-snug text-foreground sm:text-2xl">
                   {groupCart.restaurantName}
                 </h1>
                 <StatusBadge status={groupCart.status} />
@@ -595,15 +616,6 @@ const GroupOrderRoomPage: React.FC = () => {
                 targetIso={groupCart.deadlineAt}
                 serverOffsetMs={serverOffsetMs}
                 label="Closes in"
-                onExpired={() => void fetchGroup(true)}
-              />
-            )}
-            {isAwaitingPayment && groupCart.paymentDeadlineAt && (
-              <GroupCountdownTimer
-                targetIso={groupCart.paymentDeadlineAt}
-                serverOffsetMs={serverOffsetMs}
-                label="Pay within"
-                urgentThresholdSec={180}
                 onExpired={() => void fetchGroup(true)}
               />
             )}
@@ -642,7 +654,7 @@ const GroupOrderRoomPage: React.FC = () => {
         </div>
 
         {/* Role action bar */}
-        {!isTerminal && (
+        {!isTerminal && (isOpen || viewerIsHost) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3.5">
             <div className="flex flex-wrap items-center gap-2">
               {isOpen && (
@@ -889,7 +901,7 @@ const GroupOrderRoomPage: React.FC = () => {
 
                   return (
                     <li key={item._id} className="py-3.5 first:pt-1 last:pb-1">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                         <div className="flex min-w-0 flex-1 gap-3">
                           <div className="h-14 w-16 shrink-0 overflow-hidden rounded-lg">
                             <FoodImage
@@ -941,7 +953,7 @@ const GroupOrderRoomPage: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center justify-between gap-2 shrink-0 pl-[76px] sm:justify-end sm:pl-0">
                           <span className="text-sm font-bold text-foreground tabular-nums">
                             {formatCurrency(item.lineTotal)}
                           </span>
