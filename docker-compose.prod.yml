@@ -1,0 +1,159 @@
+# FoodRush Production Stack for AWS VPS (Docker Compose)
+#
+# Architecture & Network Isolation:
+# - `foodrush-internal` (bridge, private): mongo, ml, osrm, backend
+# - `foodrush-public`   (bridge): nginx/frontend reverse proxy + optional sms-simulator
+# - ML service (`ml:8100`) and MongoDB (`mongo:27017`) publish ZERO host ports!
+#
+# Usage on AWS VPS:
+#   cp .env.prod.example .env.prod   # fill in strong random secrets
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+#
+# Optional profiles:
+#   --profile osrm       Enable self-hosted Bangladesh OSRM road routing
+#   --profile simulator  Enable demo SMS Simulator UI on port 5175 (off by default)
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: foodrush-mongo
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - foodrush-internal
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  ml:
+    build:
+      context: ./ml
+      dockerfile: Dockerfile
+    container_name: foodrush-ml
+    restart: unless-stopped
+    environment:
+      ML_HOST: "0.0.0.0"
+      ML_PORT: "8100"
+      ML_INTERNAL_API_KEY: "${ML_INTERNAL_API_KEY:?ML_INTERNAL_API_KEY is required}"
+      MONGODB_URI: "mongodb://mongo:27017/${MONGO_DB_NAME:-food-delivery}"
+    volumes:
+      - ml_artifacts:/app/artifacts
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - foodrush-internal
+    # Intentionally NO `ports:` mapping — private Docker network access only!
+
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    container_name: foodrush-osrm
+    profiles: ["osrm"]
+    restart: unless-stopped
+    volumes:
+      - ./data/osrm:/data:ro
+    command: osrm-routed --algorithm mld /data/bangladesh-latest.osrm
+    networks:
+      - foodrush-internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: foodrush-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: "production"
+      PORT: "2002"
+      MONGODB_URI: "mongodb://mongo:27017/${MONGO_DB_NAME:-food-delivery}"
+      JWT_ACCESS_SECRET: "${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}"
+      JWT_REFRESH_SECRET: "${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}"
+      JWT_ACCESS_EXPIRY: "${JWT_ACCESS_EXPIRY:-15m}"
+      JWT_REFRESH_EXPIRY: "${JWT_REFRESH_EXPIRY:-7d}"
+      FRONTEND_URL: "${FRONTEND_URL:?FRONTEND_URL is required}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-${FRONTEND_URL}}"
+      EMAIL_MODE: "${EMAIL_MODE:-sandbox}"
+      EMAIL_FROM_NAME: "${EMAIL_FROM_NAME:-Food Rush}"
+      EMAIL_FROM_ADDRESS: "${EMAIL_FROM_ADDRESS:-no-reply@foodrush.app}"
+      EMAIL_REPLY_TO: "${EMAIL_REPLY_TO:-support@foodrush.app}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_SECURE: "${SMTP_SECURE:-false}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      UNSUBSCRIBE_JWT_SECRET: "${UNSUBSCRIBE_JWT_SECRET:?UNSUBSCRIBE_JWT_SECRET is required}"
+      EMAIL_PAYLOAD_SECRET: "${EMAIL_PAYLOAD_SECRET:?EMAIL_PAYLOAD_SECRET is required}"
+      DELIVERY_QUOTE_SECRET: "${DELIVERY_QUOTE_SECRET:?DELIVERY_QUOTE_SECRET is required}"
+      PAYMENT_OTP_HMAC_SECRET: "${PAYMENT_OTP_HMAC_SECRET:?PAYMENT_OTP_HMAC_SECRET is required}"
+      OSRM_BASE_URL: "${OSRM_BASE_URL:-http://osrm:5000}"
+      ROUTING_TIMEOUT_MS: "${ROUTING_TIMEOUT_MS:-2000}"
+      NOMINATIM_BASE_URL: "${NOMINATIM_BASE_URL:-https://nominatim.openstreetmap.org}"
+      NOMINATIM_USER_AGENT: "${NOMINATIM_USER_AGENT:-FoodRush-Delivery/1.0}"
+      ML_SERVICE_ENABLED: "${ML_SERVICE_ENABLED:-true}"
+      ML_SERVICE_URL: "http://ml:8100"
+      ML_INTERNAL_API_KEY: "${ML_INTERNAL_API_KEY:?ML_INTERNAL_API_KEY is required}"
+      ML_SERVICE_TIMEOUT_MS: "${ML_SERVICE_TIMEOUT_MS:-1500}"
+      SMS_SIMULATOR_ENABLED: "${SMS_SIMULATOR_ENABLED:-false}"
+      SMS_SIMULATOR_ACCESS_CODE: "${SMS_SIMULATOR_ACCESS_CODE:-}"
+      SMS_SIMULATOR_URL: "${SMS_SIMULATOR_URL:-}"
+    volumes:
+      - backend_uploads:/app/uploads
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - foodrush-internal
+      - foodrush-public
+
+  nginx:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
+    container_name: foodrush-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/foodrush.conf:/etc/nginx/conf.d/default.conf:ro
+      - certbot_www:/var/www/certbot:ro
+      - certbot_conf:/etc/letsencrypt:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - foodrush-public
+
+  sms-simulator:
+    build:
+      context: ./sms-simulator
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "${FRONTEND_URL}"
+    container_name: foodrush-sms-simulator
+    profiles: ["simulator"]
+    restart: unless-stopped
+    ports:
+      - "${SMS_SIMULATOR_PORT:-5175}:80"
+    networks:
+      - foodrush-public
+
+volumes:
+  mongo_data:
+  ml_artifacts:
+  backend_uploads:
+  certbot_www:
+  certbot_conf:
+
+networks:
+  foodrush-internal:
+    driver: bridge
+    internal: true
+  foodrush-public:
+    driver: bridge

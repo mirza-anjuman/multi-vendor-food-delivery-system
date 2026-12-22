@@ -34,3 +34,15 @@ This document records technical and product decisions made during autonomous exe
 ### 4.3 Legacy Saved Wallet Routing & Hint
 - **Decision:** Newly auto-saved mobile wallets persist their normalized `walletNumber` on `CustomerProfile.paymentMethods`. For legacy saved wallets without a stored `walletNumber`, the provider routes to the customer's account phone ONLY if its last 4 digits match `savedPm.last4`; otherwise it skips the simulator push and returns `simulatorHint` prompting the customer to remove and re-add the wallet.
 - **Rationale:** Prevents accidentally delivering simulated OTPs to an unrelated phone number when a customer has an older saved wallet on file.
+
+---
+
+## Phase 5 — Tests, CI/CD & AWS VPS Deployment
+
+### 5.1 Docker Network Isolation for Internal Services
+- **Decision:** Configured `docker-compose.prod.yml` with an `internal: true` bridge network (`foodrush-internal`) for `mongo`, `ml`, and `osrm`, publishing zero host ports for those services. Only `nginx` (80/443) and optional `sms-simulator` (behind `profiles: ["simulator"]`) expose public ports.
+- **Rationale:** Ensures the ML service and MongoDB are unreachable from the public internet even if host firewall rules are misconfigured, while keeping `backend` bridged to both networks so it can reach Nominatim/SMTP outbound and private services internally.
+
+### 5.2 SMS Simulator Disabled by Default in Production
+- **Decision:** Placed `sms-simulator` behind an opt-in Docker Compose profile (`simulator`) and defaulted `SMS_SIMULATOR_ENABLED=false` in `.env.prod.example` and `aws-vps-deploy.yml`.
+- **Rationale:** Prevents exposing a simulated payment OTP viewer in real production environments unless intentionally enabled with an access code for supervised demonstrations.

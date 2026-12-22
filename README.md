@@ -1,118 +1,84 @@
-# Multi-Vendor Food Delivery System
+# FoodRush — Multi-Vendor Food Delivery System
 
-React + TypeScript frontend with a Node.js/Express backend, MongoDB, JWT
-authentication, Socket.IO, and optional OSRM routing.
+Full-stack multi-vendor food delivery platform featuring a React + TypeScript + Tailwind/shadcn frontend, Node.js/Express + MongoDB backend, Socket.IO real-time updates, self-hosted OpenStreetMap/OSRM routing, a dedicated Python FastAPI ML recommendation service (`ml/`), and a standalone mobile-framed SMS OTP simulator (`sms-simulator/`).
 
 ## Requirements
 
-- Node.js and npm (or pnpm)
-- MongoDB running locally or a MongoDB connection string
-- Docker Desktop is optional for OSRM road routing
+- Node.js 20+ and npm (or pnpm)
+- MongoDB 7+ running locally (standalone mode supported; no transactions required)
+- Python 3.12+ (optional; required only to run the dedicated `ml/` service — backend degrades gracefully to heuristics when ML is stopped)
+- Docker Engine (optional locally for OSRM; used for AWS VPS production deployment)
 
-## Installation
+## Architecture & Modules
 
-From the repository root:
+| Directory | Description | Default Local Port |
+| --- | --- | --- |
+| `frontend/` | Customer, Vendor, Rider, and Admin web app (Vite + React + TS + Tailwind + shadcn/ui) | `5173` |
+| `backend/` | Express + TypeScript REST API, Socket.IO server, scheduled order worker, email outbox worker | `2002` |
+| `ml/` | FastAPI Hybrid Recommendation Service (Implicit ALS + TF-IDF content similarity) bound to `127.0.0.1` / private Docker network with `X-ML-API-Key` | `8100` |
+| `sms-simulator/` | Mobile-framed mock payment OTP inbox (Vite + React + TS + Tailwind + live Socket.IO; **Simulator: no real SMS is sent**) | `5175` |
 
-```powershell
-cd backend
-npm install
+## Key Implemented Capabilities
 
-cd ..\frontend
-npm install
-```
+- **Dynamic Delivery Distance & Fees:** Server-authoritative HMAC-signed delivery quotes, ৳10 minimum fee floor, database-backed admin `DeliveryCampaign` waivers, OSRM road routing with automatic Haversine circuit-breaker fallback.
+- **Order Together (Group Ordering):** Shared invite rooms, split-bill & host-pays modes, atomic per-share locks, and crash-recoverable refunds.
+- **Scheduled Orders (`Asia/Dhaka`):** Validates restaurant operating hours at both kitchen preparation start and scheduled delivery time, enforces minimum lead time `max(45 min, prep + delivery)`, releases orders atomically via a restart-safe catch-up worker, and persists durable `refundPending` retries without double refunds.
+- **Citable Nutrition Estimates:** Vendor-entered nutrition values first, followed by a deterministic estimator strictly grounded in the **INFS Food Composition Table for Bangladesh (2013)** and **USDA FoodData Central SR Legacy** with documented portion assumptions and explicit `"Unavailable"` states for low-confidence/unlisted items. See `docs/NUTRITION_METHODOLOGY.md`.
+- **Mock Payment Engine & SMS Simulator:** Payment OTPs are generated via `crypto.randomInt`, stored in MongoDB strictly as HMAC-SHA256 hashes (`otpHash` — zero plaintext OTPs persisted), logged to the dev console, and pushed in-memory to the access-code-gated SMS Simulator (`/sms-simulator`). Auth and password-reset tokens are strictly excluded from the simulator.
+- **ML Recommendation Service & Honest Limitations:** Dedicated FastAPI service (`ml/`) with 1.5s timeout, 3-failure circuit breaker, and graceful heuristic fallback whenever `ml/` is stopped or unreachable.
 
-The repository also includes pnpm lockfiles if you use pnpm instead.
+### Honest ML Evaluation & Data Disclosure
 
-## Environment
+To keep all reporting accurate and transparent:
+1. **100% Seeded Training Data:** The current `ml/` model is trained exclusively on **3,085 seeded synthetic orders** (0 real user orders; 39 test/demo orders excluded).
+2. **Pairings Are Mostly Rule-Based:** Because all seeded orders contain a single item, there is **0% learned basket co-occurrence**. Empirically measured across the catalog, complementary item pairings derive **76.16%** of their score from category compatibility rules (with TF-IDF similarity contributing ~20.8% and popularity ~3.0%), and checkout add-ons derive **85.03%** from category rules.
+3. **Novel-Item Offline Results Are Indistinguishable from Random:** In the strict 60/20/20 chronological Train/Validation/Test split (`ml/artifacts/evaluation_report.json`), once previously ordered items are filtered out (novel-item discovery), all evaluated models (Hybrid ALS+TF-IDF, Popularity, and Random) score within overlapping 95% bootstrap confidence intervals and are **not statistically distinguishable from random**. Repeat-item performance reflects seeded user repeat patterns rather than real-world behavioral generalization. Real multi-item pilot orders are required before claiming learned personalization or co-occurrence gains (see `docs/DEPLOYMENT.md`).
 
-Create the backend environment file:
+## Local Setup & Run
 
-```powershell
-Copy-Item backend\.env.example backend\.env
-```
+1. Install dependencies:
+   ```bash
+   cd backend && npm install
+   cd ../frontend && npm install
+   cd ../sms-simulator && npm install
+   ```
+2. Copy environment templates and configure secrets:
+   ```bash
+   cp backend/.env.example backend/.env
+   cp ml/.env.example ml/.env
+   cp sms-simulator/.env.example sms-simulator/.env
+   ```
+3. Optional Python ML setup:
+   ```bash
+   cd ml
+   python3.12 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   .venv/bin/python train.py
+   ```
+4. Start all services together (ML if `.venv` exists, Backend, Frontend, SMS Simulator):
+   ```bash
+   npm run dev
+   ```
 
-For local development, set valid values for:
-
-```env
-MONGODB_URI=mongodb://localhost:27017/food-delivery
-JWT_ACCESS_SECRET=at-least-32-characters
-JWT_REFRESH_SECRET=at-least-32-characters
-UNSUBSCRIBE_JWT_SECRET=at-least-32-characters
-EMAIL_PAYLOAD_SECRET=at-least-32-characters
-DELIVERY_QUOTE_SECRET=at-least-32-characters
-FRONTEND_URL=http://localhost:5173
-EMAIL_MODE=sandbox
-```
-
-`EMAIL_MODE=sandbox` avoids SMTP configuration and writes email previews locally.
-Cloudinary variables are only needed for Cloudinary uploads.
-
-Optional frontend variables can be placed in `frontend/.env`:
-
-```env
-VITE_API_BASE_URL=http://localhost:2002
-VITE_OSRM_URL=http://localhost:5000
-VITE_OSM_TILE_URL=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
-```
-
-The frontend uses the API and OSM tile defaults when these variables are not set.
-
-## Run locally
-
-Make sure MongoDB is running, then start both applications:
-
-```powershell
-npm run dev
-```
-
-Or run them separately:
-
-```powershell
-npm run dev:backend
-npm run dev:frontend
-```
-
-The default URLs are:
-
-- Frontend: <http://localhost:5173>
-- Backend: <http://localhost:2002>
-- Health check: <http://localhost:2002/health>
-
-## Seed the database
-
-```powershell
-npm run db:seed
-```
-
-The seed command clears the database before inserting fixtures. If the MongoDB
-user cannot run `dropDatabase` (for example, a restricted Atlas user), it
-automatically clears each collection instead. Existing non-empty restaurant
-images in `backend/uploads/restaurants/` are reused rather than downloaded
-again.
-
-## Optional OSRM routing
-
-Without OSRM, the backend uses its distance fallback. To enable local road
-routing, prepare the Bangladesh map data and start the Docker service:
+## Validation & Test Suites
 
 ```bash
-./scripts/setup-osrm.sh
-docker compose -f docker-compose.delivery.yml up -d
+# Backend type-check, build, and full test suite
+cd backend && npm run type-check && npm run build && npm test
+
+# Frontend lint, type-check, and production build
+cd frontend && npm run lint && npx tsc --noEmit && npm run build
+
+# SMS Simulator type-check and production build
+cd sms-simulator && npm run type-check && npm run build
+
+# ML service pytest suite
+cd ml && .venv/bin/pytest -v
+
+# Cross-browser Playwright E2E (checkout -> live SMS simulator OTP -> payment completion)
+node scripts/test-sms-simulator-playwright.mjs
 ```
 
-Run the setup script from Git Bash or WSL. OSRM listens on
-<http://localhost:5000>. Docker Desktop and the generated `data\osrm` files
-are required for this option.
+## Production Deployment (AWS VPS)
 
-## Validation
-
-```powershell
-cd frontend
-npm run lint
-npx tsc --noEmit
-npm run build
-
-cd ..\backend
-npm run type-check
-npm test
-```
+See `docs/DEPLOYMENT.md` for full AWS VPS provisioning, Docker Compose (`docker-compose.prod.yml`), Nginx reverse proxy (`deploy/nginx/foodrush.conf`), GitHub Actions CI/CD (`.github/workflows/aws-vps-deploy.yml`), and pilot-user data collection instructions.
