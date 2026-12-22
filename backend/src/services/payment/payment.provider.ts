@@ -549,43 +549,89 @@ export class LocalPaymentProvider implements IPaymentProvider {
   }
 
   /**
-   * Issues refund against a transaction.
+   * Issues refund against a transaction atomically to prevent double refunds under concurrency.
    */
   async refund(transactionId: string, amount: number, reason: string): Promise<boolean> {
-    const txn = await PaymentTransaction.findOne({ transactionId });
-    if (!txn) throw new NotFoundError('Transaction not found');
-
-    const remainingPaisa = Math.round(txn.amount * 100) - Math.round((txn.refundedAmount || 0) * 100);
     const refundPaisa = Math.round(amount * 100);
-    if (refundPaisa <= 0 || refundPaisa > remainingPaisa) {
+    if (!Number.isFinite(refundPaisa) || refundPaisa <= 0) {
       throw new ValidationError('Invalid refund amount');
     }
 
-    txn.refundedAmount = Math.round(Math.round((txn.refundedAmount || 0) * 100) + refundPaisa) / 100;
-    if (Math.round(txn.refundedAmount * 100) >= Math.round(txn.amount * 100)) {
-      txn.status = 'refunded';
-    }
-    txn.refundReason = reason;
-    await txn.save();
+    const existing = await PaymentTransaction.findOne({ transactionId });
+    if (!existing) throw new NotFoundError('Transaction not found');
 
-    // If payment was made with wallet, refund directly back to customer's wallet balance
-    if (txn.paymentMethod === 'wallet') {
-      const profile = await CustomerProfile.findOne({ userId: txn.payerId });
-      if (profile) {
-        const balanceBefore = profile.walletBalance;
-        profile.walletBalance = Math.round((profile.walletBalance + amount) * 100) / 100;
-        await profile.save();
+    const refundRounded = refundPaisa / 100;
+
+    // Atomically claim the refund increment so concurrent callers cannot double-refund
+    const claimed = await PaymentTransaction.findOneAndUpdate(
+      {
+        transactionId,
+        status: { $ne: 'refunded' },
+        $expr: {
+          $lte: [
+            {
+              $round: [
+                { $add: [{ $ifNull: ['$refundedAmount', 0] }, refundRounded] },
+                2,
+              ],
+            },
+            { $round: ['$amount', 2] },
+          ],
+        },
+      },
+      {
+        $inc: { refundedAmount: refundRounded },
+        $set: { refundReason: reason },
+      },
+      { new: true },
+    );
+
+    if (!claimed) {
+      throw new ValidationError('Invalid refund amount');
+    }
+
+    // Normalize rounding and finalize refunded status when full amount is refunded
+    const newRefundedPaisa = Math.round((claimed.refundedAmount || 0) * 100);
+    const totalAmountPaisa = Math.round(claimed.amount * 100);
+    const isFullyRefunded = newRefundedPaisa >= totalAmountPaisa;
+
+    await PaymentTransaction.updateOne(
+      { _id: claimed._id },
+      {
+        $set: {
+          refundedAmount: isFullyRefunded ? claimed.amount : newRefundedPaisa / 100,
+          ...(isFullyRefunded ? { status: 'refunded' } : {}),
+        },
+      },
+    );
+
+    // If payment was made with wallet, atomically credit customer's wallet balance once
+    if (claimed.paymentMethod === 'wallet') {
+      const updatedProfile = await CustomerProfile.findOneAndUpdate(
+        { userId: claimed.payerId },
+        { $inc: { walletBalance: refundRounded } },
+        { new: true },
+      );
+      if (updatedProfile) {
+        const balanceAfter = Math.round(updatedProfile.walletBalance * 100) / 100;
+        const balanceBefore = Math.round((balanceAfter - refundRounded) * 100) / 100;
+        if (updatedProfile.walletBalance !== balanceAfter) {
+          await CustomerProfile.updateOne(
+            { _id: updatedProfile._id },
+            { $set: { walletBalance: balanceAfter } },
+          );
+        }
 
         await WalletTransaction.create({
-          userId: txn.payerId,
-          amount,
+          userId: claimed.payerId,
+          amount: refundRounded,
           type: 'refund',
           status: 'completed',
-          orderId: txn.orderId,
+          orderId: claimed.orderId,
           transactionRef: transactionId,
           description: `Refund for Transaction ${transactionId}: ${reason}`,
           balanceBefore,
-          balanceAfter: profile.walletBalance,
+          balanceAfter,
         });
       }
     }

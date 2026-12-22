@@ -23,7 +23,7 @@ import Order, { OrderStatus, PaymentStatus } from "../models/Order";
 import GroupCart from "../models/GroupCart";
 import GroupPaymentShare from "../models/GroupPaymentShare";
 import { computeParticipantBreakdowns, fromPaisa, toPaisa } from "../services/group-order/group-pricing.service";
-import { refundPlacedGroupOrder } from "../services/group-order/group-cart.service";
+import { refundCancelledOrder } from "../services/payment/order-refund.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
 import type { AuthRequest } from "../types";
@@ -1206,62 +1206,80 @@ export const cancelOrder = async (
 
     const { orderId } = req.params;
     const { reason } = req.body;
-
-    const order = await Order.findOne({
-      _id: orderId,
-      customerId: authReq.user._id,
-    });
-    if (!order) throw new NotFoundError("Order not found");
+    const cancelReason = reason || "Cancelled by customer";
 
     const cancellableStatuses = [OrderStatus.PENDING, OrderStatus.CONFIRMED];
-    if (!cancellableStatuses.includes(order.status)) {
+    const order = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        customerId: authReq.user._id,
+        status: { $in: cancellableStatuses },
+      },
+      {
+        $set: {
+          status: OrderStatus.CANCELLED,
+          cancelReason,
+        },
+        $push: {
+          statusHistory: {
+            status: OrderStatus.CANCELLED,
+            timestamp: new Date(),
+            actorId: authReq.user._id,
+            actorRole: authReq.user.role,
+            note: reason,
+          },
+        },
+      },
+      { new: true },
+    );
+
+    if (!order) {
+      const existing = await Order.findOne({
+        _id: orderId,
+        customerId: authReq.user._id,
+      }).select("status");
+      if (!existing) throw new NotFoundError("Order not found");
       throw new ValidationError("Order cannot be cancelled at this stage");
     }
 
-    order.status = OrderStatus.CANCELLED;
-    order.cancelReason = reason || "Cancelled by customer";
-    order.statusHistory.push({
-      status: OrderStatus.CANCELLED,
-      timestamp: new Date(),
-      actorId: authReq.user._id,
-      actorRole: authReq.user.role,
-      note: reason,
-    });
-
-    // Refund paid group shares & release coupon/campaign usage if this is a placed group order
-    if (order.groupCartId) {
-      const refRes = await refundPlacedGroupOrder(
-        order,
-        order.cancelReason || "Cancelled by customer",
-      );
-      if (refRes.refundedTotalTaka > 0) {
-        order.paymentStatus = PaymentStatus.REFUNDED;
-      }
-    }
-    await order.save();
+    // Refund paid order (single, multi-vendor, or group order) exactly once
+    const refundRes = await refundCancelledOrder(order, cancelReason);
 
     const recipientIds = order.participantIds?.length
       ? order.participantIds
       : [authReq.user._id];
+    const refundNote = refundRes.refunded
+      ? order.groupCartId
+        ? " Any paid shares have been refunded."
+        : ` Your payment of ৳${refundRes.refundedAmount.toFixed(2)} has been refunded.`
+      : "";
     await Promise.all(
       recipientIds.map((uid) =>
         createNotification({
           userId: uid,
           type: NotificationType.ORDER_UPDATE,
           title: "Order Cancelled",
-          message: `Order ${order.orderNumber} has been cancelled.${order.groupCartId ? " Any paid shares have been refunded." : ""}`,
+          message: `Order ${order.orderNumber} has been cancelled.${refundNote}`,
           data: { orderId: order._id },
         }).catch(() => {}),
       ),
     );
 
     domainEvents
-      .onOrderCancelled(order, "customer", reason || "Cancelled by customer")
-      .catch((err) => {
+      .onOrderCancelled(order, "customer", cancelReason)
+      .catch(() => {
         // Non-blocking
       });
 
-    successResponse(res, { order }, "Order cancelled");
+    if (refundRes.refunded && refundRes.refundedAmount > 0) {
+      domainEvents
+        .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
+        .catch(() => {
+          // Non-blocking
+        });
+    }
+
+    successResponse(res, { order, refund: refundRes }, "Order cancelled");
   } catch (error) {
     next(error);
   }

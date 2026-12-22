@@ -6,8 +6,8 @@ import mongoose from "mongoose";
 import { NotificationType } from "../models/Notification";
 import { createNotification } from "../services/notification.service";
 import { domainEvents } from "../services/domain-events/domain-events";
-import Order, { OrderStatus, PaymentStatus } from "../models/Order";
-import { refundPlacedGroupOrder } from "../services/group-order/group-cart.service";
+import Order, { OrderStatus } from "../models/Order";
+import { refundCancelledOrder } from "../services/payment/order-refund.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
 import type { AuthRequest } from "../types";
@@ -199,48 +199,93 @@ export const updateVendorOrderStatus = async (
     const { orderId } = req.params;
     const { status: newStatus, note } = req.body as UpdateOrderStatusInput;
 
-    const order = await Order.findOne({
-      _id: orderId,
-      restaurantId: { $in: restaurantIds },
-    });
-
-    if (!order) throw new NotFoundError("Order not found");
-
-    // Validate status transition
-    const allowedTransitions = VENDOR_STATUS_TRANSITIONS[order.status];
-    if (!allowedTransitions || !allowedTransitions.includes(newStatus)) {
-      throw new ValidationError(
-        `Cannot transition from "${order.status}" to "${newStatus}"`,
-      );
-    }
-
-    const previousStatus = order.status; // capture before mutation
-
-    // Apply status change
-    order.status = newStatus as OrderStatus;
-    order.statusHistory.push({
-      status: newStatus as OrderStatus,
-      timestamp: new Date(),
-      actorId: user._id,
-      actorRole: user.role,
-      note,
-    });
-
-    if (newStatus === OrderStatus.CONFIRMED && !order.vendorAcceptedAt) {
-      order.vendorAcceptedAt = new Date();
-    }
+    let order: Awaited<ReturnType<typeof Order.findOne>>;
+    let previousStatus: OrderStatus;
 
     if (newStatus === OrderStatus.CANCELLED) {
-      order.cancelReason = note || "Cancelled by restaurant";
-      if (order.groupCartId) {
-        const refRes = await refundPlacedGroupOrder(order, order.cancelReason);
-        if (refRes.refundedTotalTaka > 0) {
-          order.paymentStatus = PaymentStatus.REFUNDED;
-        }
-      }
-    }
+      const cancelReason = note || "Cancelled by restaurant";
+      const existing = await Order.findOne({
+        _id: orderId,
+        restaurantId: { $in: restaurantIds },
+      }).select("status");
+      if (!existing) throw new NotFoundError("Order not found");
 
-    await order.save();
+      const allowedTransitions = VENDOR_STATUS_TRANSITIONS[existing.status];
+      if (!allowedTransitions || !allowedTransitions.includes(newStatus)) {
+        throw new ValidationError(
+          `Cannot transition from "${existing.status}" to "${newStatus}"`,
+        );
+      }
+
+      previousStatus = existing.status;
+      order = await Order.findOneAndUpdate(
+        {
+          _id: orderId,
+          restaurantId: { $in: restaurantIds },
+          status: existing.status,
+        },
+        {
+          $set: {
+            status: OrderStatus.CANCELLED,
+            cancelReason,
+          },
+          $push: {
+            statusHistory: {
+              status: OrderStatus.CANCELLED,
+              timestamp: new Date(),
+              actorId: user._id,
+              actorRole: user.role,
+              note,
+            },
+          },
+        },
+        { new: true },
+      );
+
+      if (!order) {
+        throw new ValidationError("Order status changed concurrently; please refresh");
+      }
+
+      const refundRes = await refundCancelledOrder(order, cancelReason);
+      if (refundRes.refunded && refundRes.refundedAmount > 0) {
+        domainEvents
+          .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
+          .catch(() => {});
+      }
+    } else {
+      order = await Order.findOne({
+        _id: orderId,
+        restaurantId: { $in: restaurantIds },
+      });
+
+      if (!order) throw new NotFoundError("Order not found");
+
+      // Validate status transition
+      const allowedTransitions = VENDOR_STATUS_TRANSITIONS[order.status];
+      if (!allowedTransitions || !allowedTransitions.includes(newStatus)) {
+        throw new ValidationError(
+          `Cannot transition from "${order.status}" to "${newStatus}"`,
+        );
+      }
+
+      previousStatus = order.status; // capture before mutation
+
+      // Apply status change
+      order.status = newStatus as OrderStatus;
+      order.statusHistory.push({
+        status: newStatus as OrderStatus,
+        timestamp: new Date(),
+        actorId: user._id,
+        actorRole: user.role,
+        note,
+      });
+
+      if (newStatus === OrderStatus.CONFIRMED && !order.vendorAcceptedAt) {
+        order.vendorAcceptedAt = new Date();
+      }
+
+      await order.save();
+    }
 
     // Notify the customer (and all group participants if group order) via DB notification
     const statusLabel = STATUS_LABELS[newStatus] || newStatus;

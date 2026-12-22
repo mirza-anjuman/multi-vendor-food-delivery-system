@@ -8,6 +8,7 @@ import DriverProfile from '../models/DriverProfile';
 import Order, { OrderStatus, PaymentStatus } from '../models/Order';
 import GroupPaymentShare from '../models/GroupPaymentShare';
 import { refundPlacedGroupOrder } from '../services/group-order/group-cart.service';
+import { refundCancelledOrder, refundSingleTransactionOnce } from '../services/payment/order-refund.service';
 import { fromPaisa } from '../services/group-order/group-pricing.service';
 import User from '../models/User';
 import { getIO } from '../socket';
@@ -263,27 +264,51 @@ export const cancelOrder = async (
     const { reason } = req.body as { reason: string };
     if (!reason) throw new ValidationError('Cancellation reason is required');
 
-    const order = await Order.findById(req.params.id);
-    if (!order) throw new NotFoundError('Order not found');
+    const existing = await Order.findById(req.params.id).select('status');
+    if (!existing) throw new NotFoundError('Order not found');
 
-    if (order.status === 'cancelled') throw new ValidationError('Order is already cancelled');
-    if (order.status === 'delivered') throw new ValidationError('Cannot cancel a delivered order');
-
-    const oldStatus = order.status;
-    order.status = OrderStatus.CANCELLED;
-    order.cancelReason = `Admin: ${reason}`;
-    order.statusHistory.push({
-      status: OrderStatus.CANCELLED,
-      timestamp: new Date(),
-      note: `Cancelled by admin: ${reason}`,
-    });
-    if (order.groupCartId) {
-      const refRes = await refundPlacedGroupOrder(order, order.cancelReason);
-      if (refRes.refundedTotalTaka > 0) {
-        order.paymentStatus = PaymentStatus.REFUNDED;
-      }
+    if (existing.status === OrderStatus.CANCELLED) {
+      throw new ValidationError('Order is already cancelled');
     }
-    await order.save();
+    if (existing.status === OrderStatus.DELIVERED) {
+      throw new ValidationError('Cannot cancel a delivered order');
+    }
+
+    const oldStatus = existing.status;
+    const cancelReason = `Admin: ${reason}`;
+    const order = await Order.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        status: { $nin: [OrderStatus.CANCELLED, OrderStatus.DELIVERED] },
+      },
+      {
+        $set: {
+          status: OrderStatus.CANCELLED,
+          cancelReason,
+        },
+        $push: {
+          statusHistory: {
+            status: OrderStatus.CANCELLED,
+            timestamp: new Date(),
+            actorId: authReq.user._id,
+            actorRole: authReq.user.role,
+            note: `Cancelled by admin: ${reason}`,
+          },
+        },
+      },
+      { new: true },
+    );
+
+    if (!order) {
+      throw new ValidationError('Order is already cancelled or delivered');
+    }
+
+    const refundRes = await refundCancelledOrder(order, cancelReason);
+    if (refundRes.refunded && refundRes.refundedAmount > 0) {
+      domainEvents
+        .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
+        .catch(() => {});
+    }
 
     await createAuditLog({
       actorId: authReq.user._id,
@@ -371,6 +396,8 @@ export const issueRefund = async (
 
     if (order.groupCartId) {
       await refundPlacedGroupOrder(order, reason, amount);
+    } else if (order.transactionId && order.paymentStatus === PaymentStatus.PAID) {
+      await refundSingleTransactionOnce(order.transactionId, reason, amount);
     }
 
     order.paymentStatus = amount >= order.total ? PaymentStatus.REFUNDED : order.paymentStatus;

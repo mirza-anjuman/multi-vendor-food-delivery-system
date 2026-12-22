@@ -1,0 +1,373 @@
+/**
+ * Order Cancellation & Exactly-Once Refund Integration Tests.
+ *
+ * Uses a dedicated local test database (`food-delivery-refund-test`).
+ */
+import test, { after, before, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import mongoose, { Types } from "mongoose";
+import "dotenv/config";
+
+import { UserRole } from "../src/config/constants";
+import CustomerProfile from "../src/models/CustomerProfile";
+import MenuItem from "../src/models/MenuItem";
+import Order, { OrderStatus, PaymentStatus } from "../src/models/Order";
+import PaymentSession from "../src/models/PaymentSession";
+import PaymentTransaction from "../src/models/PaymentTransaction";
+import Restaurant from "../src/models/Restaurant";
+import User from "../src/models/User";
+import VendorProfile from "../src/models/VendorProfile";
+import WalletTransaction from "../src/models/WalletTransaction";
+import { paymentProvider } from "../src/services/payment/payment.provider";
+import { refundCancelledOrder } from "../src/services/payment/order-refund.service";
+import { cancelOrder as customerCancelOrder } from "../src/controllers/order.controller";
+import { updateVendorOrderStatus } from "../src/controllers/vendor-order.controller";
+import { cancelOrder as adminCancelOrder } from "../src/controllers/admin.orders.controller";
+
+const TEST_MONGO_URI =
+  process.env.TEST_REFUND_MONGODB_URI ||
+  "mongodb://localhost:27017/food-delivery-refund-test";
+
+function assertLocalTestDb(uri: string): void {
+  if (!/^mongodb:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/[a-zA-Z0-9_-]*test/i.test(uri)) {
+    throw new Error(`Refusing to run refund tests against non-local/non-test URI: ${uri}`);
+  }
+}
+
+let customerId: Types.ObjectId;
+let vendorUserId: Types.ObjectId;
+let adminUserId: Types.ObjectId;
+let restaurantId: Types.ObjectId;
+let menuItemId: Types.ObjectId;
+
+function makeMockRes() {
+  const state: { statusCode: number; body: unknown } = { statusCode: 200, body: null };
+  const res = {
+    status(code: number) {
+      state.statusCode = code;
+      return res;
+    },
+    json(payload: unknown) {
+      state.body = payload;
+      return res;
+    },
+  };
+  return { res: res as unknown as import("express").Response, state };
+}
+
+async function createRegularOrder(params: {
+  paymentMethod: "bkash" | "card" | "wallet" | "cash_on_delivery";
+  total?: number;
+  pay?: boolean;
+}) {
+  const total = params.total ?? 420;
+  const order = await Order.create({
+    orderNumber: `ORD-REF-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+    customerId,
+    restaurantId,
+    items: [
+      {
+        menuItemId,
+        name: "Classic Beef Burger",
+        price: total - 20,
+        quantity: 1,
+        itemTotal: total - 20,
+      },
+    ],
+    deliveryAddress: {
+      street: "House 12, Zindabazar",
+      area: "Zindabazar",
+      district: "Sylhet",
+      coordinates: { latitude: 24.8965, longitude: 91.871 },
+    },
+    paymentMethod: params.paymentMethod,
+    paymentStatus: PaymentStatus.PENDING,
+    subtotal: total - 20,
+    tax: 0,
+    deliveryFee: 20,
+    deliveryFeeOriginal: 20,
+    deliveryFeeDiscount: 0,
+    deliveryFeeCharged: 20,
+    discount: 0,
+    tipAmount: 0,
+    total,
+    status: OrderStatus.PENDING,
+    statusHistory: [{ status: OrderStatus.PENDING, timestamp: new Date() }],
+  });
+
+  if (params.pay && params.paymentMethod !== "cash_on_delivery") {
+    const sessionRes = await paymentProvider.createSession({
+      userId: customerId,
+      userRole: UserRole.CUSTOMER,
+      orderId: order._id,
+      purpose: "order_payment",
+      amount: total,
+      method: params.paymentMethod,
+      walletDetails:
+        params.paymentMethod === "bkash"
+          ? { walletNumber: "01712345678" }
+          : undefined,
+    });
+
+    let otp: string | undefined;
+    if (sessionRes.requiresOtp) {
+      const sess = await PaymentSession.findOne({ sessionId: sessionRes.sessionId });
+      otp = sess?.otp;
+      assert.ok(otp);
+      await paymentProvider.verifyOtp(sessionRes.sessionId, otp);
+    }
+
+    await paymentProvider.processPayment({
+      sessionId: sessionRes.sessionId,
+      otp,
+    });
+  }
+
+  const fresh = await Order.findById(order._id);
+  assert.ok(fresh);
+  return fresh;
+}
+
+before(async () => {
+  assertLocalTestDb(TEST_MONGO_URI);
+  await mongoose.connect(TEST_MONGO_URI);
+});
+
+after(async () => {
+  if (mongoose.connection.readyState === 1) {
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  }
+});
+
+beforeEach(async () => {
+  await mongoose.connection.dropDatabase();
+
+  const customer = await User.create({
+    email: "customer.refund@test.com",
+    password: "Password@123",
+    firstName: "Nadia",
+    lastName: "Tester",
+    role: UserRole.CUSTOMER,
+    phoneNumber: "+8801711111111",
+    isEmailVerified: true,
+    isActive: true,
+  });
+  customerId = customer._id;
+  await CustomerProfile.create({ userId: customerId, walletBalance: 1000 });
+
+  const vendor = await User.create({
+    email: "vendor.refund@test.com",
+    password: "Password@123",
+    firstName: "Tariq",
+    lastName: "Vendor",
+    role: UserRole.VENDOR,
+    phoneNumber: "+8801722222222",
+    isEmailVerified: true,
+    isActive: true,
+  });
+  vendorUserId = vendor._id;
+
+  const admin = await User.create({
+    email: "admin.refund@test.com",
+    password: "Password@123",
+    firstName: "System",
+    lastName: "Admin",
+    role: UserRole.ADMIN,
+    phoneNumber: "+8801733333333",
+    isEmailVerified: true,
+    isActive: true,
+  });
+  adminUserId = admin._id;
+
+  const restaurant = await Restaurant.create({
+    name: "Refund Kitchen",
+    slug: `refund-kitchen-${Date.now()}`,
+    description: "Test restaurant for refund guarantees",
+    address: {
+      street: "Zindabazar",
+      area: "Zindabazar",
+      district: "Sylhet",
+      coordinates: { lat: 24.8965, lng: 91.871 },
+    },
+    location: { type: "Point", coordinates: [91.871, 24.8965] },
+    contactInfo: { phone: "+8801744444444", email: "kitchen@test.com" },
+    images: { logo: "https://example.com/l.png", coverPhoto: "https://example.com/c.png" },
+    isActive: true,
+    approvalStatus: "approved",
+  });
+  restaurantId = restaurant._id;
+
+  await VendorProfile.create({
+    userId: vendorUserId,
+    businessName: "Refund Kitchen LLC",
+    businessLicense: "LIC-TEST-001",
+    taxId: "TIN-TEST-001",
+    restaurantIds: [restaurantId],
+  });
+
+  const item = await MenuItem.create({
+    restaurantId,
+    name: "Classic Beef Burger",
+    description: "Juicy burger",
+    price: 400,
+    isAvailable: true,
+    stockStatus: "available",
+  });
+  menuItemId = item._id;
+});
+
+test("cancelling a paid bKash regular order refunds transaction and session exactly once", async () => {
+  const order = await createRegularOrder({ paymentMethod: "bkash", total: 420, pay: true });
+  assert.equal(order.paymentStatus, PaymentStatus.PAID);
+  assert.ok(order.transactionId);
+
+  const first = await refundCancelledOrder(order, "Customer changed mind");
+  assert.equal(first.refunded, true);
+  assert.equal(first.alreadyRefunded, false);
+  assert.equal(first.refundedAmount, 420);
+
+  const txn = await PaymentTransaction.findOne({ transactionId: order.transactionId });
+  assert.equal(txn?.status, "refunded");
+  assert.equal(txn?.refundedAmount, 420);
+
+  const sess = await PaymentSession.findOne({ transactionId: order.transactionId });
+  assert.equal(sess?.status, "refunded");
+
+  const updatedOrder = await Order.findById(order._id);
+  assert.equal(updatedOrder?.paymentStatus, PaymentStatus.REFUNDED);
+  assert.equal(updatedOrder?.refundLineItems.length, 1);
+
+  // Second call must be a no-op
+  const second = await refundCancelledOrder(updatedOrder!, "Retry cancel");
+  assert.equal(second.refunded, false);
+  assert.equal(second.alreadyRefunded, true);
+  assert.equal(second.refundedAmount, 0);
+});
+
+test("10x concurrent refund calls on a paid wallet order credit wallet balance exactly once", async () => {
+  const order = await createRegularOrder({ paymentMethod: "wallet", total: 350, pay: true });
+
+  const afterPayProfile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(afterPayProfile?.walletBalance, 650);
+
+  // Fire 10 parallel refund attempts on fresh order copies
+  const results = await Promise.all(
+    Array.from({ length: 10 }, async () => {
+      const freshOrder = await Order.findById(order._id);
+      return refundCancelledOrder(freshOrder!, "Concurrent cancel test");
+    }),
+  );
+
+  const winners = results.filter((r) => r.refunded);
+  assert.equal(winners.length, 1, "Exactly one concurrent caller must execute the refund");
+  assert.equal(winners[0].refundedAmount, 350);
+
+  const finalProfile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(finalProfile?.walletBalance, 1000, "Wallet balance must be restored exactly once");
+
+  const refundTxns = await WalletTransaction.find({ userId: customerId, type: "refund" });
+  assert.equal(refundTxns.length, 1, "Exactly one wallet refund ledger entry must exist");
+
+  const payTxn = await PaymentTransaction.findOne({ transactionId: order.transactionId });
+  assert.equal(payTxn?.status, "refunded");
+  assert.equal(payTxn?.refundedAmount, 350);
+});
+
+test("cancelling a COD unpaid order does not trigger any refund", async () => {
+  const order = await createRegularOrder({ paymentMethod: "cash_on_delivery", total: 300, pay: false });
+  assert.equal(order.paymentStatus, PaymentStatus.PENDING);
+
+  const res = await refundCancelledOrder(order, "Cancelled COD");
+  assert.equal(res.refunded, false);
+  assert.equal(res.refundedAmount, 0);
+
+  const updated = await Order.findById(order._id);
+  assert.equal(updated?.paymentStatus, PaymentStatus.PENDING);
+});
+
+test("customer cancelOrder controller refunds paid order and rejects concurrent duplicate cancel", async () => {
+  const order = await createRegularOrder({ paymentMethod: "wallet", total: 250, pay: true });
+
+  const runCancel = () =>
+    new Promise<{ statusCode: number; error?: Error }>((resolve) => {
+      const { res, state } = makeMockRes();
+      const req = {
+        params: { orderId: order._id.toString() },
+        body: { reason: "Ordered wrong dish" },
+        user: { _id: customerId, role: UserRole.CUSTOMER },
+      } as unknown as import("express").Request;
+
+      customerCancelOrder(req, res, (err?: unknown) => {
+        resolve({ statusCode: 400, error: err as Error });
+      }).then(() => {
+        if (state.body) resolve({ statusCode: state.statusCode });
+      });
+    });
+
+  const [r1, r2] = await Promise.all([runCancel(), runCancel()]);
+  const successes = [r1, r2].filter((r) => !r.error && r.statusCode === 200);
+  const failures = [r1, r2].filter((r) => Boolean(r.error));
+
+  assert.equal(successes.length, 1);
+  assert.equal(failures.length, 1);
+
+  const finalOrder = await Order.findById(order._id);
+  assert.equal(finalOrder?.status, OrderStatus.CANCELLED);
+  assert.equal(finalOrder?.paymentStatus, PaymentStatus.REFUNDED);
+
+  const profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 1000);
+});
+
+test("vendor cancellation controller refunds paid regular order automatically", async () => {
+  const order = await createRegularOrder({ paymentMethod: "wallet", total: 200, pay: true });
+
+  const { res, state } = makeMockRes();
+  let caughtErr: unknown = null;
+  const req = {
+    params: { orderId: order._id.toString() },
+    body: { status: OrderStatus.CANCELLED, note: "Kitchen out of ingredients" },
+    user: { _id: vendorUserId, role: UserRole.VENDOR },
+  } as unknown as import("express").Request;
+
+  await updateVendorOrderStatus(req, res, (err?: unknown) => {
+    caughtErr = err;
+  });
+
+  assert.equal(caughtErr, null);
+  assert.equal(state.statusCode, 200);
+
+  const finalOrder = await Order.findById(order._id);
+  assert.equal(finalOrder?.status, OrderStatus.CANCELLED);
+  assert.equal(finalOrder?.paymentStatus, PaymentStatus.REFUNDED);
+
+  const profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 1000);
+});
+
+test("admin cancelOrder controller refunds paid regular order automatically", async () => {
+  const order = await createRegularOrder({ paymentMethod: "wallet", total: 180, pay: true });
+
+  const { res, state } = makeMockRes();
+  let caughtErr: unknown = null;
+  const req = {
+    params: { id: order._id.toString() },
+    body: { reason: "Fraudulent duplicate" },
+    user: { _id: adminUserId, role: UserRole.ADMIN },
+  } as unknown as import("express").Request;
+
+  await adminCancelOrder(req, res, (err?: unknown) => {
+    caughtErr = err;
+  });
+
+  assert.equal(caughtErr, null);
+  assert.equal(state.statusCode, 200);
+
+  const finalOrder = await Order.findById(order._id);
+  assert.equal(finalOrder?.status, OrderStatus.CANCELLED);
+  assert.equal(finalOrder?.paymentStatus, PaymentStatus.REFUNDED);
+
+  const profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 1000);
+});
