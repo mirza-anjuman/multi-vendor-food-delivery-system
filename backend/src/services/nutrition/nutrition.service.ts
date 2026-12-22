@@ -1,17 +1,23 @@
 /**
- * AI Nutrition Provider and Estimation Service.
+ * Dish & Customer Nutrition Service (Two-Tier: Vendor Official -> Citable Dataset).
  *
- * Implements strict security, input sanitization, JSON schema enforcement,
- * plausibility clamping, and canonical dish caching.
+ * Resolution priority:
+ *   1. Official restaurant-supplied `MenuItem.nutritionInfo` (isEstimated === false)
+ *   2. Deterministic match against `CITABLE_NUTRITION_DATASET` (INFS FCTB 2013 & USDA SR Legacy)
+ *   3. Low-confidence or unlisted dishes return `source: "unavailable"` (never invented)
  */
-import crypto from "crypto";
-import axios from "axios";
-import { z } from "zod";
-import MenuItemModel from "../../models/MenuItem";
-import { NutritionEstimate, INutritionEstimate } from "../../models/NutritionEstimate";
-import { normalizeDishName } from "../menu/dish-matcher.service";
+import crypto from 'crypto';
+import { Types } from 'mongoose';
+import { z } from 'zod';
+import MenuItemModel from '../../models/MenuItem';
+import OrderModel, { OrderStatus } from '../../models/Order';
+import { normalizeDishName } from '../menu/dish-matcher.service';
+import {
+  matchNutritionDataset,
+  NUTRITION_DATASET_VERSION,
+} from './nutrition-dataset';
 
-export const NUTRITION_PROMPT_VERSION = "v1.0";
+export { NUTRITION_DATASET_VERSION };
 
 const rawNutritionSchema = z.object({
   servingSizeDescription: z.string().min(2).max(200),
@@ -33,8 +39,9 @@ export type ValidatedNutrition = {
 
 export interface NutritionResult {
   enabled: boolean;
-  source: "vendor" | "ai" | "none";
-  label?: string;
+  source: 'vendor' | 'dataset' | 'unavailable';
+  status: 'ready' | 'unavailable';
+  label: string;
   servingSize?: string;
   calories?: number;
   caloriesMin?: number;
@@ -42,19 +49,49 @@ export interface NutritionResult {
   proteinGrams?: number;
   carbsGrams?: number;
   fatGrams?: number;
-  status?: "ready" | "pending" | "failed";
+  fiberGrams?: number;
+  sodiumMg?: number;
+  portionAssumption?: string;
+  sourceCitation?: string;
+  confidence?: number;
+  datasetVersion?: string;
+}
+
+export interface CustomerNutritionSummary {
+  days: number;
+  ordersAnalyzed: number;
+  totalItemsOrdered: number;
+  coveredItems: number;
+  unavailableItems: number;
+  vendorBackedItems: number;
+  datasetEstimatedItems: number;
+  totals: {
+    caloriesMin: number;
+    caloriesMax: number;
+    caloriesMid: number;
+    proteinGrams: number;
+    carbsGrams: number;
+    fatGrams: number;
+  };
+  averagePerOrder: {
+    caloriesMid: number;
+    proteinGrams: number;
+    carbsGrams: number;
+    fatGrams: number;
+  };
+  disclaimer: string;
 }
 
 /**
- * Computes deterministic hash of normalized inputs.
+ * Computes deterministic SHA-256 hash of normalized dish inputs.
  */
 export function computeInputHash(name: string, description: string, variant: string): string {
   const content = `${normalizeDishName(name)}|${description.trim().slice(0, 300)}|${variant.trim()}`;
-  return crypto.createHash("sha256").update(content).digest("hex");
+  return crypto.createHash('sha256').update(content).digest('hex');
 }
 
 /**
- * Validates and clamps raw JSON output from AI provider.
+ * Validates and clamps a nutrition payload to plausible culinary bounds.
  */
 export function validateAndClampNutrition(raw: unknown): ValidatedNutrition | null {
   const parsed = rawNutritionSchema.safeParse(raw);
@@ -63,11 +100,9 @@ export function validateAndClampNutrition(raw: unknown): ValidatedNutrition | nu
   }
 
   const data = parsed.data;
-  // Ensure caloriesMin <= caloriesMax
   let minCal = Math.min(data.caloriesMin, data.caloriesMax);
   let maxCal = Math.max(data.caloriesMin, data.caloriesMax);
 
-  // Plausibility clamping
   minCal = Math.max(30, Math.min(Math.round(minCal), 3500));
   maxCal = Math.max(minCal, Math.min(Math.round(maxCal), 3500));
 
@@ -95,199 +130,229 @@ export function validateAndClampNutrition(raw: unknown): ValidatedNutrition | nu
 }
 
 /**
- * Core AI generation adapter using OpenAI-compatible chat completions.
+ * Resolves nutrition for a single MenuItem document (vendor official -> citable dataset -> unavailable).
  */
-export async function generateNutritionEstimate(
-  dishName: string,
-  dishDescription: string,
-  portion: string
-): Promise<ValidatedNutrition | null> {
-  const isEnabled = process.env.NUTRITION_AI_ENABLED === "true";
-  if (!isEnabled) return null;
-
-  const apiKey = process.env.NUTRITION_AI_API_KEY || process.env.OPENROUTER_API_KEY;
-  const baseUrl = (
-    process.env.NUTRITION_AI_BASE_URL || "https://openrouter.ai/api/v1"
-  ).replace(/\/$/, "");
-  const model =
-    process.env.NUTRITION_AI_MODEL ||
-    process.env.OPENROUTER_AI_MODEL ||
-    "apodex/apodex-1.1-mini:free";
-  const timeoutMs = parseInt(process.env.NUTRITION_AI_TIMEOUT_MS || "8000", 10);
-
-  // Sanitize vendor-controlled text: cap lengths and treat as plain text data
-  const safeName = dishName.trim().slice(0, 100);
-  const safeDesc = dishDescription.trim().slice(0, 300);
-  const safePortion = portion.trim().slice(0, 50);
-
-  const prompt = `Analyze the nutritional profile for this food item:
-Name: ${JSON.stringify(safeName)}
-Description: ${JSON.stringify(safeDesc)}
-Portion/Variant: ${JSON.stringify(safePortion)}
-
-Provide an estimated calorie range and macro-nutrients per single standard serving.
-Rules:
-1. Output MUST be ONLY valid JSON matching this schema:
-{
-  "servingSizeDescription": "Short description of 1 serving (e.g. 1 burger (approx 220g))",
-  "caloriesMin": 450,
-  "caloriesMax": 550,
-  "proteinGrams": 25,
-  "carbsGrams": 40,
-  "fatGrams": 22
-}
-2. Plausible ranges: calories between 30 and 3500.
-3. NEVER make medical claims. NEVER include allergen information.`;
-
-  try {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (apiKey) {
-      headers["Authorization"] = `Bearer ${apiKey}`;
-    }
-
-    const response = await axios.post(
-      `${baseUrl}/chat/completions`,
-      {
-        model,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a nutritional analysis assistant. You output strictly raw JSON with no markdown wrapping and no explanation.",
-          },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.1,
-        max_tokens: 300,
-        reasoning: { effort: "none" },
-      },
-      { headers, timeout: timeoutMs }
-    );
-
-    const rawContent = response.data?.choices?.[0]?.message?.content;
-    if (!rawContent || typeof rawContent !== "string") {
-      return null;
-    }
-
-    // Clean JSON content if wrapped in markdown code blocks
-    let cleaned = rawContent.trim();
-    if (cleaned.startsWith("```json")) {
-      cleaned = cleaned.replace(/^```json/, "").replace(/```$/, "").trim();
-    } else if (cleaned.startsWith("```")) {
-      cleaned = cleaned.replace(/^```/, "").replace(/```$/, "").trim();
-    }
-
-    const parsed = JSON.parse(cleaned);
-    return validateAndClampNutrition(parsed);
-  } catch (err: unknown) {
-    // Non-blocking: fail quietly without leaking secrets
-    return null;
-  }
-}
-
-/**
- * Gets or enqueues nutrition estimate for a menu item.
- */
-export async function getNutritionForItem(itemId: string): Promise<NutritionResult> {
-  const item = await MenuItemModel.findById(itemId).lean();
-  if (!item) {
-    return { enabled: false, source: "none" };
-  }
-
-  // 1. Check if vendor supplied nutrition data
+export function resolveNutritionFromItemDoc(item: {
+  name: string;
+  servingSize?: string;
+  variants?: Array<{ name: string }>;
+  nutritionInfo?: {
+    calories?: number;
+    protein?: number;
+    carbs?: number;
+    fat?: number;
+    fiber?: number;
+    sodium?: number;
+    servingSize?: string;
+    isEstimated?: boolean;
+  };
+}): NutritionResult {
+  // Tier 1: Official vendor-supplied nutrition facts
   if (
     item.nutritionInfo &&
-    !item.nutritionInfo.isEstimated &&
-    item.nutritionInfo.calories !== undefined
+    item.nutritionInfo.isEstimated === false &&
+    typeof item.nutritionInfo.calories === 'number'
   ) {
     return {
       enabled: true,
-      source: "vendor",
-      label: "Provided by the restaurant",
-      calories: item.nutritionInfo.calories,
-      servingSize: item.nutritionInfo.servingSize || item.servingSize || "1 serving",
-      proteinGrams: item.nutritionInfo.protein,
-      carbsGrams: item.nutritionInfo.carbs,
-      fatGrams: item.nutritionInfo.fat,
+      source: 'vendor',
+      status: 'ready',
+      label: 'Provided by the restaurant',
+      calories: Math.round(item.nutritionInfo.calories),
+      servingSize: item.nutritionInfo.servingSize || item.servingSize || '1 serving',
+      proteinGrams:
+        item.nutritionInfo.protein !== undefined
+          ? Math.round(item.nutritionInfo.protein)
+          : undefined,
+      carbsGrams:
+        item.nutritionInfo.carbs !== undefined
+          ? Math.round(item.nutritionInfo.carbs)
+          : undefined,
+      fatGrams:
+        item.nutritionInfo.fat !== undefined
+          ? Math.round(item.nutritionInfo.fat)
+          : undefined,
+      fiberGrams:
+        item.nutritionInfo.fiber !== undefined
+          ? Math.round(item.nutritionInfo.fiber)
+          : undefined,
+      sodiumMg:
+        item.nutritionInfo.sodium !== undefined
+          ? Math.round(item.nutritionInfo.sodium)
+          : undefined,
     };
   }
 
-  // 2. Check if AI Nutrition is enabled in env
-  const isAiEnabled = process.env.NUTRITION_AI_ENABLED === "true";
-  if (!isAiEnabled) {
-    return { enabled: false, source: "none" };
+  // Tier 2: Verified citable food-composition dataset match
+  const servingHint = item.servingSize || item.variants?.[0]?.name;
+  const matched = matchNutritionDataset(item.name, servingHint);
+  if (matched) {
+    return {
+      enabled: true,
+      source: 'dataset',
+      status: 'ready',
+      label: 'Estimate (Food Composition Table)',
+      servingSize: matched.servingSizeDescription,
+      calories: matched.caloriesMid,
+      caloriesMin: matched.caloriesMin,
+      caloriesMax: matched.caloriesMax,
+      proteinGrams: matched.proteinGrams,
+      carbsGrams: matched.carbsGrams,
+      fatGrams: matched.fatGrams,
+      portionAssumption: matched.portionAssumption,
+      sourceCitation: matched.sourceCitation,
+      confidence: matched.confidence,
+      datasetVersion: NUTRITION_DATASET_VERSION,
+    };
   }
 
-  const normalizedName = normalizeDishName(item.name);
-  const portion = item.variants?.[0]?.name || item.servingSize || "standard";
-  const cacheKey = `${normalizedName}::${portion.toLowerCase()}`;
-  const inputHash = computeInputHash(item.name, item.description || "", portion);
-
-  // 3. Check MongoDB Cache
-  const cached = await NutritionEstimate.findOne({ cacheKey });
-  if (cached && cached.status === "ready") {
-    // Check if input changed or prompt version changed
-    if (
-      cached.inputHash === inputHash &&
-      cached.promptVersion === NUTRITION_PROMPT_VERSION
-    ) {
-      return {
-        enabled: true,
-        source: "ai",
-        label: "AI estimate. Actual values vary by restaurant and portion.",
-        servingSize: cached.servingSizeDescription,
-        caloriesMin: cached.caloriesMin,
-        caloriesMax: cached.caloriesMax,
-        proteinGrams: cached.proteinGrams,
-        carbsGrams: cached.carbsGrams,
-        fatGrams: cached.fatGrams,
-        status: "ready",
-      };
-    }
-  }
-
-  // 4. Return pending and generate asynchronously
-  // Initiate async generation without blocking the HTTP request
-  void (async () => {
-    try {
-      const generated = await generateNutritionEstimate(
-        item.name,
-        item.description || "",
-        portion
-      );
-
-      if (generated) {
-        await NutritionEstimate.findOneAndUpdate(
-          { cacheKey },
-          {
-            cacheKey,
-            normalizedName,
-            portionDescriptor: portion,
-            servingSizeDescription: generated.servingSizeDescription,
-            caloriesMin: generated.caloriesMin,
-            caloriesMax: generated.caloriesMax,
-            proteinGrams: generated.proteinGrams,
-            carbsGrams: generated.carbsGrams,
-            fatGrams: generated.fatGrams,
-            inputHash,
-            promptVersion: NUTRITION_PROMPT_VERSION,
-            aiModel: process.env.NUTRITION_AI_MODEL || "apodex/apodex-1.1-mini:free",
-            status: "ready",
-          },
-          { upsert: true, new: true }
-        );
-      }
-    } catch {
-      // Silently fail async generation
-    }
-  })();
-
+  // Tier 3: Honest unavailable (never invent values)
   return {
     enabled: true,
-    source: "ai",
-    status: "pending",
-    label: "AI estimate. Actual values vary by restaurant and portion.",
+    source: 'unavailable',
+    status: 'unavailable',
+    label: 'Nutrition information unavailable',
+  };
+}
+
+/**
+ * Fetches MenuItem and returns its resolved nutrition information.
+ */
+export async function getNutritionForItem(itemId: string): Promise<NutritionResult> {
+  if (!Types.ObjectId.isValid(itemId)) {
+    return {
+      enabled: true,
+      source: 'unavailable',
+      status: 'unavailable',
+      label: 'Nutrition information unavailable',
+    };
+  }
+
+  const item = await MenuItemModel.findById(itemId).lean();
+  if (!item) {
+    return {
+      enabled: true,
+      source: 'unavailable',
+      status: 'unavailable',
+      label: 'Nutrition information unavailable',
+    };
+  }
+
+  return resolveNutritionFromItemDoc(item);
+}
+
+/**
+ * Aggregates meal-history nutrition estimates over a customer's delivered orders
+ * in the last `days` days, transparently tracking covered vs unavailable dishes.
+ */
+export async function getCustomerNutritionSummary(
+  userId: Types.ObjectId | string,
+  days = 30,
+): Promise<CustomerNutritionSummary> {
+  const safeDays = Math.max(1, Math.min(Math.round(days), 365));
+  const since = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000);
+
+  const orders = await OrderModel.find({
+    customerId: new Types.ObjectId(userId.toString()),
+    status: OrderStatus.DELIVERED,
+    createdAt: { $gte: since },
+  })
+    .select('items')
+    .lean();
+
+  const uniqueMenuItemIds = new Set<string>();
+  for (const ord of orders) {
+    for (const line of ord.items || []) {
+      if (line.menuItemId) uniqueMenuItemIds.add(line.menuItemId.toString());
+    }
+  }
+
+  const dbItems =
+    uniqueMenuItemIds.size > 0
+      ? await MenuItemModel.find({
+          _id: { $in: Array.from(uniqueMenuItemIds).map((id) => new Types.ObjectId(id)) },
+        })
+          .select('_id name servingSize variants nutritionInfo')
+          .lean()
+      : [];
+
+  const itemById = new Map(dbItems.map((it) => [it._id.toString(), it]));
+
+  let totalItemsOrdered = 0;
+  let coveredItems = 0;
+  let unavailableItems = 0;
+  let vendorBackedItems = 0;
+  let datasetEstimatedItems = 0;
+
+  let calMin = 0;
+  let calMax = 0;
+  let calMid = 0;
+  let protein = 0;
+  let carbs = 0;
+  let fat = 0;
+
+  for (const ord of orders) {
+    for (const line of ord.items || []) {
+      const qty = Math.max(1, line.quantity || 1);
+      totalItemsOrdered += qty;
+      const dbItem = line.menuItemId ? itemById.get(line.menuItemId.toString()) : undefined;
+      const resolved = resolveNutritionFromItemDoc(
+        dbItem || { name: line.name },
+      );
+
+      if (resolved.source === 'vendor' && typeof resolved.calories === 'number') {
+        coveredItems += qty;
+        vendorBackedItems += qty;
+        calMin += resolved.calories * qty;
+        calMax += resolved.calories * qty;
+        calMid += resolved.calories * qty;
+        protein += (resolved.proteinGrams ?? 0) * qty;
+        carbs += (resolved.carbsGrams ?? 0) * qty;
+        fat += (resolved.fatGrams ?? 0) * qty;
+      } else if (
+        resolved.source === 'dataset' &&
+        typeof resolved.caloriesMin === 'number' &&
+        typeof resolved.caloriesMax === 'number'
+      ) {
+        coveredItems += qty;
+        datasetEstimatedItems += qty;
+        calMin += resolved.caloriesMin * qty;
+        calMax += resolved.caloriesMax * qty;
+        calMid += (resolved.calories ?? Math.round((resolved.caloriesMin + resolved.caloriesMax) / 2)) * qty;
+        protein += (resolved.proteinGrams ?? 0) * qty;
+        carbs += (resolved.carbsGrams ?? 0) * qty;
+        fat += (resolved.fatGrams ?? 0) * qty;
+      } else {
+        unavailableItems += qty;
+      }
+    }
+  }
+
+  const orderDenom = Math.max(1, orders.length);
+
+  return {
+    days: safeDays,
+    ordersAnalyzed: orders.length,
+    totalItemsOrdered,
+    coveredItems,
+    unavailableItems,
+    vendorBackedItems,
+    datasetEstimatedItems,
+    totals: {
+      caloriesMin: Math.round(calMin),
+      caloriesMax: Math.round(calMax),
+      caloriesMid: Math.round(calMid),
+      proteinGrams: Math.round(protein),
+      carbsGrams: Math.round(carbs),
+      fatGrams: Math.round(fat),
+    },
+    averagePerOrder: {
+      caloriesMid: orders.length > 0 ? Math.round(calMid / orderDenom) : 0,
+      proteinGrams: orders.length > 0 ? Math.round(protein / orderDenom) : 0,
+      carbsGrams: orders.length > 0 ? Math.round(carbs / orderDenom) : 0,
+      fatGrams: orders.length > 0 ? Math.round(fat / orderDenom) : 0,
+    },
+    disclaimer:
+      'Estimates combine vendor-supplied nutrition and standard food composition tables (INFS FCTB 2013 & USDA SR Legacy). Items without verified data are excluded from totals and listed as unavailable.',
   };
 }

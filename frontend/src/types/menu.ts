@@ -16,6 +16,17 @@ export interface MenuItemAddon {
 export type StockStatus = "available" | "out_of_stock" | "hidden";
 export type SpiceLevel = "none" | "mild" | "medium" | "hot" | "extra-hot";
 
+export interface MenuItemNutritionInfo {
+  calories?: number;
+  protein?: number;
+  carbs?: number;
+  fat?: number;
+  fiber?: number;
+  sodium?: number;
+  servingSize?: string;
+  isEstimated?: boolean;
+}
+
 export interface MenuItem {
   _id: string;
   restaurantId: string;
@@ -38,6 +49,7 @@ export interface MenuItem {
   spiceLevel?: SpiceLevel;
   calories?: number;
   servingSize?: string;
+  nutritionInfo?: MenuItemNutritionInfo;
   createdAt: string;
   updatedAt: string;
 }

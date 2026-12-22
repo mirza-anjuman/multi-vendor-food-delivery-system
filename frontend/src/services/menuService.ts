@@ -58,7 +58,7 @@ export interface PairingItem {
 
 export interface NutritionData {
   enabled: boolean;
-  source: "vendor" | "ai" | "none";
+  source: "vendor" | "dataset" | "unavailable" | "none";
   label?: string;
   servingSize?: string;
   calories?: number;
@@ -67,7 +67,13 @@ export interface NutritionData {
   proteinGrams?: number;
   carbsGrams?: number;
   fatGrams?: number;
-  status?: "ready" | "pending" | "failed";
+  fiberGrams?: number;
+  sodiumMg?: number;
+  portionAssumption?: string;
+  sourceCitation?: string;
+  confidence?: number;
+  datasetVersion?: string;
+  status?: "ready" | "unavailable" | "pending" | "failed";
 }
 
 const extractError = (error: unknown): ApiResponse => {

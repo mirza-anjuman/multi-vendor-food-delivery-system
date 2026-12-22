@@ -338,6 +338,16 @@ const addonSchema = z.object({
   price: z.number().min(0, 'Addon price must be non-negative'),
 });
 
+const nutritionInfoSchema = z.object({
+  servingSize: z.string().trim().max(100, 'Serving size is too long').optional(),
+  calories: z.number().min(0, 'Calories must be non-negative').max(5000, 'Calories exceed plausible single-item maximum').optional(),
+  protein: z.number().min(0).max(500).optional(),
+  carbs: z.number().min(0).max(500).optional(),
+  fat: z.number().min(0).max(500).optional(),
+  fiber: z.number().min(0).max(200).optional(),
+  sodium: z.number().min(0).max(10000).optional(),
+});
+
 export const createMenuItemSchema = z.object({
   categoryId: z.string().optional(),
   name: z
@@ -365,6 +375,8 @@ export const createMenuItemSchema = z.object({
     .optional()
     .default('available'),
   preparationTime: z.number().int().min(1).optional().default(15),
+  servingSize: z.string().trim().max(100).optional(),
+  nutritionInfo: nutritionInfoSchema.nullable().optional(),
 });
 
 export type CreateMenuItemInput = z.infer<typeof createMenuItemSchema>;
@@ -395,6 +407,8 @@ export const updateMenuItemSchema = z.object({
   isAvailable: z.boolean().optional(),
   stockStatus: z.enum(['available', 'out_of_stock', 'hidden']).optional(),
   preparationTime: z.number().int().min(1).optional(),
+  servingSize: z.string().trim().max(100).nullable().optional(),
+  nutritionInfo: nutritionInfoSchema.nullable().optional(),
 });
 
 export type UpdateMenuItemInput = z.infer<typeof updateMenuItemSchema>;

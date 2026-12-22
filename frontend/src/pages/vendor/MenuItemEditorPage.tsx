@@ -174,6 +174,13 @@ const MenuItemEditorPage: React.FC = () => {
     const [dietaryTags, setDietaryTags] = useState<string[]>([]);
     const [variants, setVariants] = useState<{ name: string; price: string }[]>([]);
     const [addons, setAddons] = useState<{ name: string; price: string }[]>([]);
+    const [servingSize, setServingSize] = useState("");
+    const [nutCalories, setNutCalories] = useState("");
+    const [nutProtein, setNutProtein] = useState("");
+    const [nutCarbs, setNutCarbs] = useState("");
+    const [nutFat, setNutFat] = useState("");
+    const [nutFiber, setNutFiber] = useState("");
+    const [nutSodium, setNutSodium] = useState("");
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [newCategoryName, setNewCategoryName] = useState("");
     const [showNewCategory, setShowNewCategory] = useState(false);
@@ -215,6 +222,17 @@ const MenuItemEditorPage: React.FC = () => {
         setDietaryTags(item.dietaryTags || []);
         setVariants(item.variants?.map((v) => ({ name: v.name, price: String(v.price) })) || []);
         setAddons(item.addons?.map((a) => ({ name: a.name, price: String(a.price) })) || []);
+        setServingSize(item.nutritionInfo?.servingSize || item.servingSize || "");
+        setNutCalories(
+            item.nutritionInfo && item.nutritionInfo.isEstimated === false && item.nutritionInfo.calories !== undefined
+                ? String(item.nutritionInfo.calories)
+                : "",
+        );
+        setNutProtein(item.nutritionInfo?.protein !== undefined ? String(item.nutritionInfo.protein) : "");
+        setNutCarbs(item.nutritionInfo?.carbs !== undefined ? String(item.nutritionInfo.carbs) : "");
+        setNutFat(item.nutritionInfo?.fat !== undefined ? String(item.nutritionInfo.fat) : "");
+        setNutFiber(item.nutritionInfo?.fiber !== undefined ? String(item.nutritionInfo.fiber) : "");
+        setNutSodium(item.nutritionInfo?.sodium !== undefined ? String(item.nutritionInfo.sodium) : "");
     };
 
     const markDirty = useCallback(() => setDirty(true), []);
@@ -246,6 +264,12 @@ const MenuItemEditorPage: React.FC = () => {
         if (!price || Number.isNaN(p) || p <= 0) errs.price = "Price must be greater than 0";
         const pt = Number(prepTime);
         if (prepTime && (Number.isNaN(pt) || pt < 1)) errs.prepTime = "Prep time must be at least 1 minute";
+        if (nutCalories.trim() !== "") {
+            const cal = Number(nutCalories);
+            if (Number.isNaN(cal) || cal < 0 || cal > 5000) {
+                errs.nutCalories = "Calories must be between 0 and 5000 kcal";
+            }
+        }
         setErrors(errs);
         return Object.keys(errs).length === 0;
     };
@@ -272,6 +296,25 @@ const MenuItemEditorPage: React.FC = () => {
         if (!validate() || !selectedRestaurantId) return;
         setSaving(true);
 
+        const parseOptNum = (v: string): number | undefined => {
+            if (!v.trim()) return undefined;
+            const n = Number(v);
+            return Number.isFinite(n) && n >= 0 ? n : undefined;
+        };
+
+        const hasOfficialCalories = nutCalories.trim() !== "";
+        const nutritionPayload = hasOfficialCalories
+            ? {
+                  servingSize: servingSize.trim() || undefined,
+                  calories: parseOptNum(nutCalories),
+                  protein: parseOptNum(nutProtein),
+                  carbs: parseOptNum(nutCarbs),
+                  fat: parseOptNum(nutFat),
+                  fiber: parseOptNum(nutFiber),
+                  sodium: parseOptNum(nutSodium),
+              }
+            : null;
+
         const data = {
             name: name.trim(),
             description: description.trim(),
@@ -281,6 +324,8 @@ const MenuItemEditorPage: React.FC = () => {
             preparationTime: Number(prepTime) || 15,
             stockStatus,
             dietaryTags,
+            servingSize: servingSize.trim() || undefined,
+            nutritionInfo: nutritionPayload,
             variants: variants
                 .filter((v) => v.name.trim())
                 .map((v) => ({ name: v.name.trim(), price: Number(v.price) || 0 })),
@@ -547,6 +592,96 @@ const MenuItemEditorPage: React.FC = () => {
                                     {tag}
                                 </button>
                             ))}
+                        </div>
+                    </SectionCard>
+
+                    {/* Nutrition Information (Optional) */}
+                    <SectionCard
+                        title="Nutrition Facts (Optional)"
+                        description="Enter verified values per serving. When provided, these replace standard food-composition estimates."
+                    >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <Label>Serving Size</Label>
+                                <Input
+                                    value={servingSize}
+                                    onChange={(e) => { setServingSize(e.target.value); markDirty(); }}
+                                    placeholder="e.g. 1 plate (300g)"
+                                    className="mt-1"
+                                />
+                            </div>
+                            <div>
+                                <Label>Calories (kcal)</Label>
+                                <Input
+                                    type="number"
+                                    min={0}
+                                    max={5000}
+                                    value={nutCalories}
+                                    onChange={(e) => { setNutCalories(e.target.value); markDirty(); }}
+                                    placeholder="e.g. 520"
+                                    className={`mt-1 ${errors.nutCalories ? "border-destructive" : ""}`}
+                                />
+                                {errors.nutCalories && (
+                                    <p className="text-xs text-destructive mt-1">{errors.nutCalories}</p>
+                                )}
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-4">
+                            <div>
+                                <Label className="text-xs">Protein (g)</Label>
+                                <Input
+                                    type="number"
+                                    min={0}
+                                    value={nutProtein}
+                                    onChange={(e) => { setNutProtein(e.target.value); markDirty(); }}
+                                    placeholder="0"
+                                    className="mt-1"
+                                />
+                            </div>
+                            <div>
+                                <Label className="text-xs">Carbs (g)</Label>
+                                <Input
+                                    type="number"
+                                    min={0}
+                                    value={nutCarbs}
+                                    onChange={(e) => { setNutCarbs(e.target.value); markDirty(); }}
+                                    placeholder="0"
+                                    className="mt-1"
+                                />
+                            </div>
+                            <div>
+                                <Label className="text-xs">Fat (g)</Label>
+                                <Input
+                                    type="number"
+                                    min={0}
+                                    value={nutFat}
+                                    onChange={(e) => { setNutFat(e.target.value); markDirty(); }}
+                                    placeholder="0"
+                                    className="mt-1"
+                                />
+                            </div>
+                            <div>
+                                <Label className="text-xs">Fiber (g)</Label>
+                                <Input
+                                    type="number"
+                                    min={0}
+                                    value={nutFiber}
+                                    onChange={(e) => { setNutFiber(e.target.value); markDirty(); }}
+                                    placeholder="0"
+                                    className="mt-1"
+                                />
+                            </div>
+                            <div>
+                                <Label className="text-xs">Sodium (mg)</Label>
+                                <Input
+                                    type="number"
+                                    min={0}
+                                    value={nutSodium}
+                                    onChange={(e) => { setNutSodium(e.target.value); markDirty(); }}
+                                    placeholder="0"
+                                    className="mt-1"
+                                />
+                            </div>
                         </div>
                     </SectionCard>
 

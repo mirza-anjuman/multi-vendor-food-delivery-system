@@ -7,6 +7,7 @@ import {
   createOrderFromCart,
   getOrders,
   getOrderById,
+  getOrderNutritionSummary,
   cancelOrder,
   reorder,
 } from "../controllers/order.controller";
@@ -27,6 +28,7 @@ router.use(authorize(UserRole.CUSTOMER));
 router.post("/", validate(createOrderSchema), createOrder);
 router.post("/from-cart", validate(createOrderFromCartSchema), createOrderFromCart);
 router.get("/", getOrders);
+router.get("/nutrition-summary", getOrderNutritionSummary);
 router.get("/:orderId", getOrderById);
 router.patch("/:orderId/cancel", validate(cancelOrderSchema), cancelOrder);
 router.post("/:orderId/reorder", reorder);

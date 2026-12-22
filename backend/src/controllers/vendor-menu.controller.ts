@@ -205,8 +205,19 @@ export const createItem = async (
       }
     }
 
+    const normalizedNutrition =
+      data.nutritionInfo && data.nutritionInfo.calories !== undefined
+        ? {
+            ...data.nutritionInfo,
+            isEstimated: false,
+          }
+        : undefined;
+
     const item = await MenuItem.create({
       ...data,
+      servingSize: data.nutritionInfo?.servingSize || data.servingSize,
+      calories: normalizedNutrition?.calories,
+      nutritionInfo: normalizedNutrition,
       restaurantId: new mongoose.Types.ObjectId(restaurantId),
       categoryId: data.categoryId
         ? new mongoose.Types.ObjectId(data.categoryId)
@@ -246,17 +257,48 @@ export const updateItem = async (
       }
     }
 
-    // Build update object, handling nullable categoryId
+    // Build update object, handling nullable categoryId and official vendor nutritionInfo
     const updateData: Record<string, unknown> = { ...data };
+    const unsetFields: Record<string, string> = {};
+
+    if (data.nutritionInfo === null) {
+      delete updateData.nutritionInfo;
+      unsetFields.nutritionInfo = "";
+      unsetFields.calories = "";
+    } else if (data.nutritionInfo !== undefined) {
+      if (data.nutritionInfo.calories !== undefined) {
+        updateData.nutritionInfo = {
+          ...data.nutritionInfo,
+          isEstimated: false,
+        };
+        updateData.calories = data.nutritionInfo.calories;
+        if (data.nutritionInfo.servingSize) {
+          updateData.servingSize = data.nutritionInfo.servingSize;
+        }
+      } else {
+        delete updateData.nutritionInfo;
+        unsetFields.nutritionInfo = "";
+        unsetFields.calories = "";
+      }
+    }
+
     if (data.categoryId === null) {
       delete updateData.categoryId;
-      // Use $unset for null categoryId
+      unsetFields.categoryId = "";
+    }
+
+    const mongoUpdate =
+      Object.keys(unsetFields).length > 0
+        ? { ...updateData, $unset: unsetFields }
+        : updateData;
+
+    if (Object.keys(unsetFields).length > 0) {
       const item = await MenuItem.findOneAndUpdate(
         {
           _id: itemId,
           restaurantId: new mongoose.Types.ObjectId(restaurantId),
         },
-        { ...updateData, $unset: { categoryId: "" } },
+        mongoUpdate,
         { new: true, runValidators: true },
       );
       if (!item) throw new NotFoundError("Menu item not found");

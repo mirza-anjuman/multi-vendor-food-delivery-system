@@ -9,13 +9,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { toast } from "@/lib/toast";
 import { useSocket } from "@/hooks/useSocket";
-import orderService from "@/services/orderService";
+import orderService, { type CustomerNutritionSummary } from "@/services/orderService";
 import type { Order, OrderStatus } from "@/types/order";
 import { formatCurrency, formatDateTime } from "@/utils/format";
 import { motion } from "framer-motion";
 import {
     ChevronRight,
     Clock,
+    Flame,
     Package,
     ShoppingBag,
     WifiOff,
@@ -50,6 +51,8 @@ const OrdersPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [nutritionSummary, setNutritionSummary] =
+    useState<CustomerNutritionSummary | null>(null);
 
   const fetchOrders = useCallback(async () => {
     setLoading(true);
@@ -70,6 +73,21 @@ const OrdersPage: React.FC = () => {
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
+
+  useEffect(() => {
+    let active = true;
+    orderService
+      .getNutritionSummary(30)
+      .then((res) => {
+        if (active && res.success && res.data?.summary) {
+          setNutritionSummary(res.data.summary);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // ── Real-time: update list in-place when order status changes ────
   useEffect(() => {
@@ -129,6 +147,71 @@ const OrdersPage: React.FC = () => {
             ) : undefined
           }
         />
+
+        {/* 30-Day Meal Nutrition Summary */}
+        {nutritionSummary && nutritionSummary.ordersAnalyzed > 0 && (
+          <Card className="p-4 mt-5 bg-orange-50/40 border-orange-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Flame className="h-4 w-4 text-orange-500" />
+                <h2 className="text-sm font-bold text-gray-900">
+                  Last {nutritionSummary.days} Days Meal Nutrition (Estimate)
+                </h2>
+              </div>
+              <span className="text-[11px] text-gray-500">
+                {nutritionSummary.ordersAnalyzed} delivered order
+                {nutritionSummary.ordersAnalyzed === 1 ? "" : "s"} ·{" "}
+                {nutritionSummary.coveredItems}/{nutritionSummary.totalItemsOrdered} items covered
+                {nutritionSummary.unavailableItems > 0
+                  ? ` (${nutritionSummary.unavailableItems} unavailable)`
+                  : ""}
+              </span>
+            </div>
+            {nutritionSummary.coveredItems > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                <div className="rounded-lg bg-white p-2 border border-orange-100">
+                  <span className="text-[10px] uppercase font-semibold text-gray-400 block">
+                    Est. Calories
+                  </span>
+                  <span className="text-sm font-bold text-gray-900">
+                    {nutritionSummary.totals.caloriesMin}–{nutritionSummary.totals.caloriesMax} kcal
+                  </span>
+                </div>
+                <div className="rounded-lg bg-white p-2 border border-orange-100">
+                  <span className="text-[10px] uppercase font-semibold text-gray-400 block">
+                    Protein
+                  </span>
+                  <span className="text-sm font-bold text-gray-900">
+                    ~{nutritionSummary.totals.proteinGrams}g
+                  </span>
+                </div>
+                <div className="rounded-lg bg-white p-2 border border-orange-100">
+                  <span className="text-[10px] uppercase font-semibold text-gray-400 block">
+                    Carbs
+                  </span>
+                  <span className="text-sm font-bold text-gray-900">
+                    ~{nutritionSummary.totals.carbsGrams}g
+                  </span>
+                </div>
+                <div className="rounded-lg bg-white p-2 border border-orange-100">
+                  <span className="text-[10px] uppercase font-semibold text-gray-400 block">
+                    Fat
+                  </span>
+                  <span className="text-sm font-bold text-gray-900">
+                    ~{nutritionSummary.totals.fatGrams}g
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-500">
+                Nutrition data is unavailable for the items in your recent delivered orders.
+              </p>
+            )}
+            <p className="mt-2 text-[10px] text-gray-400 italic">
+              {nutritionSummary.disclaimer}
+            </p>
+          </Card>
+        )}
 
         {/* Filters */}
         <div className="flex gap-2 my-6 flex-wrap">

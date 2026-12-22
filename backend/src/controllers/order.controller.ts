@@ -24,6 +24,7 @@ import GroupCart from "../models/GroupCart";
 import GroupPaymentShare from "../models/GroupPaymentShare";
 import { computeParticipantBreakdowns, fromPaisa, toPaisa } from "../services/group-order/group-pricing.service";
 import { refundCancelledOrder } from "../services/payment/order-refund.service";
+import { getCustomerNutritionSummary } from "../services/nutrition/nutrition.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
 import type { AuthRequest } from "../types";
@@ -1393,6 +1394,29 @@ export const reorder = async (
       items: cartItems,
       hasUnavailableItems,
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/orders/nutrition-summary?days=30
+ * Aggregated nutrition summary over the customer's recent delivered orders.
+ */
+export const getOrderNutritionSummary = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const authReq = req as AuthRequest;
+    if (!authReq.user) throw new AuthenticationError();
+
+    const rawDays = parseInt(String(req.query.days || "30"), 10);
+    const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(rawDays, 365)) : 30;
+
+    const summary = await getCustomerNutritionSummary(authReq.user._id, days);
+    successResponse(res, { summary });
   } catch (error) {
     next(error);
   }

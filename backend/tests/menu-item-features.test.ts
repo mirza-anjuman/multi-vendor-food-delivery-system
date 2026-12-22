@@ -4,7 +4,7 @@ import { isSameDish, normalizeDishName } from "../src/services/menu/dish-matcher
 import {
   validateAndClampNutrition,
   computeInputHash,
-  NUTRITION_PROMPT_VERSION,
+  NUTRITION_DATASET_VERSION,
 } from "../src/services/nutrition/nutrition.service";
 
 test("dishMatcher: exact and normalized positive matches", () => {
@@ -76,12 +76,12 @@ test("nutritionService: schema validation & plausibility clamps", () => {
   assert.equal(validateAndClampNutrition({}), null);
 });
 
-test("nutritionService: deterministic input hash and prompt version", () => {
+test("nutritionService: deterministic input hash and dataset version", () => {
   const hash1 = computeInputHash("Beef Burger", "Delicious beef burger", "Regular");
   const hash2 = computeInputHash("beef burger", "Delicious beef burger", "Regular");
   const hash3 = computeInputHash("Chicken Burger", "Delicious beef burger", "Regular");
 
   assert.equal(hash1, hash2, "Normalized names must yield identical hash");
   assert.notEqual(hash1, hash3, "Different items must yield distinct hash");
-  assert.equal(typeof NUTRITION_PROMPT_VERSION, "string");
+  assert.equal(typeof NUTRITION_DATASET_VERSION, "string");
 });
