@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import FoodItemCard from "@/components/ui/FoodItemCard";
+import { CheckoutRecommendationsSection } from "@/components/menu/CheckoutRecommendationsSection";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCart } from "@/contexts/CartContext";
 import { toast } from "@/lib/toast";
@@ -425,6 +426,8 @@ const CartPage: React.FC = () => {
                   </Link>
                 </div>
               ))}
+
+              <CheckoutRecommendationsSection limit={4} title="Add to Your Cart" />
             </div>
 
             {/* ── Summary Column ───────────────────────────────── */}

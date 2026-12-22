@@ -3,11 +3,14 @@
 !.env.example
 node_modules/
 
-# Python
+# Python & ML Service
 __pycache__/
 *.pyc
 *.pyo
 *.log
+ml/.venv/
+ml/.pytest_cache/
+ml/artifacts/*.joblib
 
 # Uploads (seeded at runtime)
 backend/uploads/

@@ -1,0 +1,156 @@
+{
+  "metadata": {
+    "model_version": "hybrid-als-tfidf-20261222071738",
+    "trained_at_utc": "2026-12-22T07:17:38.653051+00:00",
+    "algorithm": "Hybrid Implicit ALS (Hu-Koren-Volinsky 2008) + TF-IDF Cosine Similarity",
+    "hyperparameters": {
+      "als_factors": 32,
+      "als_regularization": 0.15,
+      "als_alpha": 15.0,
+      "als_iterations": 12,
+      "weight_als": 0.5,
+      "weight_tfidf": 0.35,
+      "weight_popularity": 0.15
+    },
+    "catalog_size": 1660,
+    "available_catalog_size": 1660,
+    "trained_users": 1378,
+    "trained_orders": 3085,
+    "provenance": {
+      "database_name": "food-delivery-verify",
+      "total_orders_in_db": 3125,
+      "excluded_test_orders": 39,
+      "excluded_cancelled_orders": 1,
+      "excluded_orphan_item_orders": 0,
+      "valid_orders": 3085,
+      "seeded_valid_orders": 3085,
+      "real_valid_orders": 0,
+      "seeded_share_pct": 100.0,
+      "total_catalog_items": 1660,
+      "total_restaurants": 197,
+      "unique_users_in_valid_orders": 1378,
+      "repeat_users_2plus_orders": 523,
+      "multi_item_valid_orders": 0,
+      "date_range_min": "2025-06-12T11:58:47+00:00",
+      "date_range_max": "2026-10-24T03:53:20.358000+00:00",
+      "exclusion_rules": [
+        "Excluded orderNumber matching ^(ORD-DEMO-|ORD-REF-|ORD-TEST-|ORD-GRP-SEED-|TEST-)",
+        "Excluded orders from automated test/demo accounts (host.group@seed.com, guest*.group@seed.com, *@test.com, *@example.com)",
+        "Excluded orders with status == 'cancelled'",
+        "Excluded orders containing zero valid catalog menuItemIds"
+      ]
+    }
+  },
+  "evaluation": {
+    "split_method": "chronological_time_based",
+    "train_ratio": 0.8,
+    "split_timestamp_utc": "2026-05-16T08:01:46+00:00",
+    "train_orders": 2468,
+    "test_orders": 617,
+    "all_test_users": 383,
+    "warm_test_users": 179,
+    "cold_test_users": 204,
+    "warm_users_with_exact_repeat_item": 7,
+    "available_catalog_items": 1660,
+    "all_users_metrics": {
+      "num_users": 383,
+      "models": {
+        "popularity": {
+          "precision@5": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "hit_rate@5": 0.0,
+          "precision@10": 0.0,
+          "recall@10": 0.0,
+          "ndcg@10": 0.0,
+          "hit_rate@10": 0.0,
+          "catalog_coverage@10": 0.006024
+        },
+        "als": {
+          "precision@5": 0.003655,
+          "recall@5": 0.010879,
+          "ndcg@5": 0.007665,
+          "hit_rate@5": 0.018277,
+          "precision@10": 0.002611,
+          "recall@10": 0.015231,
+          "ndcg@10": 0.009292,
+          "hit_rate@10": 0.02611,
+          "catalog_coverage@10": 0.354217
+        },
+        "tfidf": {
+          "precision@5": 0.001567,
+          "recall@5": 0.003699,
+          "ndcg@5": 0.004516,
+          "hit_rate@5": 0.007833,
+          "precision@10": 0.001305,
+          "recall@10": 0.00718,
+          "ndcg@10": 0.005787,
+          "hit_rate@10": 0.013055,
+          "catalog_coverage@10": 0.578313
+        },
+        "hybrid": {
+          "precision@5": 0.003133,
+          "recall@5": 0.009574,
+          "ndcg@5": 0.00726,
+          "hit_rate@5": 0.015666,
+          "precision@10": 0.002089,
+          "recall@10": 0.010299,
+          "ndcg@10": 0.007633,
+          "hit_rate@10": 0.020888,
+          "catalog_coverage@10": 0.405422
+        }
+      }
+    },
+    "warm_users_metrics": {
+      "num_users": 179,
+      "models": {
+        "popularity": {
+          "precision@5": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "hit_rate@5": 0.0,
+          "precision@10": 0.0,
+          "recall@10": 0.0,
+          "ndcg@10": 0.0,
+          "hit_rate@10": 0.0,
+          "catalog_coverage@10": 0.006024
+        },
+        "als": {
+          "precision@5": 0.007821,
+          "recall@5": 0.023277,
+          "ndcg@5": 0.016401,
+          "hit_rate@5": 0.039106,
+          "precision@10": 0.005587,
+          "recall@10": 0.032588,
+          "ndcg@10": 0.019881,
+          "hit_rate@10": 0.055866,
+          "catalog_coverage@10": 0.354217
+        },
+        "tfidf": {
+          "precision@5": 0.003352,
+          "recall@5": 0.007914,
+          "ndcg@5": 0.009662,
+          "hit_rate@5": 0.01676,
+          "precision@10": 0.002793,
+          "recall@10": 0.015363,
+          "ndcg@10": 0.012382,
+          "hit_rate@10": 0.027933,
+          "catalog_coverage@10": 0.577711
+        },
+        "hybrid": {
+          "precision@5": 0.006704,
+          "recall@5": 0.020484,
+          "ndcg@5": 0.015534,
+          "hit_rate@5": 0.03352,
+          "precision@10": 0.004469,
+          "recall@10": 0.022036,
+          "ndcg@10": 0.016331,
+          "hit_rate@10": 0.044693,
+          "catalog_coverage@10": 0.405422
+        }
+      }
+    },
+    "hybrid_beats_popularity_ndcg10_all_users": true,
+    "hybrid_beats_popularity_ndcg10_warm_users": true
+  }
+}

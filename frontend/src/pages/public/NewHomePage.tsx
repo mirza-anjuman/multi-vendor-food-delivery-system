@@ -5,6 +5,7 @@ import NewHeroSection from '@/components/NewHeroSection';
 import PopularRestaurants from '@/components/PopularRestaurants';
 import ReviewsAndRatings from '@/components/ReviewsAndRatings';
 import TopFoodCategories from '@/components/TopFoodCategories';
+import { ForYouRecommendationsSection } from '@/components/menu/ForYouRecommendationsSection';
 import React, { useCallback, useState } from 'react';
 
 const NewHomePage: React.FC = () => {
@@ -18,6 +19,7 @@ const NewHomePage: React.FC = () => {
     <>
       <NewHeroSection />
       <TopFoodCategories />
+      <ForYouRecommendationsSection />
       <NearbyRestaurants onLoadedIds={handleNearbyLoaded} />
       <PopularRestaurants excludeIds={nearbyIds} />
       <HowItWorksSection />

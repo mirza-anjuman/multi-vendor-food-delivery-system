@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { getDishComparison } from "../services/menu/dish-comparison.service";
-import { getDishPairings } from "../services/menu/dish-pairings.service";
+import { getHybridDishPairings } from "../services/ml/recommendation.service";
 import { getNutritionForItem } from "../services/nutrition/nutrition.service";
 
 /**
@@ -51,12 +51,19 @@ export async function getPairingsHandler(req: Request, res: Response): Promise<v
       userLocation = { lat, lng };
     }
 
-    const pairings = await getDishPairings(id, { excludeItemIds, userLocation });
+    const result = await getHybridDishPairings(id, {
+      userId: req.user?._id?.toString(),
+      excludeItemIds,
+      userLocation,
+    });
 
     res.json({
       success: true,
       data: {
-        pairings,
+        pairings: result.items,
+        source: result.source,
+        modelVersion: result.modelVersion,
+        personalized: result.personalized,
       },
     });
   } catch (error: unknown) {

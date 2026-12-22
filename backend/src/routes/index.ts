@@ -28,6 +28,7 @@ import userRoutes from "./user.routes";
 import vendorRoutes from "./vendor.routes";
 import deliveryRoutes from "./delivery.routes";
 import menuItemFeaturesRoutes from "./menu-item-features.routes";
+import recommendationRoutes from "./recommendation.routes";
 
 const router: Router = Router();
 
@@ -36,6 +37,7 @@ router.use("/email", emailRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/reservations", reservationRoutes);
 router.use("/menu-items", menuItemFeaturesRoutes);
+router.use("/recommendations", recommendationRoutes);
 
 router.use("/auth", authRoutes);
 router.use("/users", userRoutes);

@@ -29,6 +29,7 @@ import { CardPaymentForm, type CardFormData } from '@/components/payment/CardPay
 import { MobileWalletForm, type MobileWalletFormData } from '@/components/payment/MobileWalletForm';
 import { UnifiedPaymentModal } from '@/components/payment/UnifiedPaymentModal';
 import { PaymentBrandIcon } from '@/components/payment/PaymentBrandIcon';
+import { CheckoutRecommendationsSection } from '@/components/menu/CheckoutRecommendationsSection';
 import {
   validateBdPhone,
   validateLuhn,
@@ -1365,6 +1366,9 @@ const CheckoutPage: React.FC = () => {
                     </Card>
                   );
                 })}
+
+                {/* ML-powered checkout add-on recommendations (degrades cleanly when ML is offline) */}
+                <CheckoutRecommendationsSection limit={4} title="Complete Your Meal" />
 
                 {/* Multi-restaurant disclaimers */}
                 {isMultiRestaurant && (

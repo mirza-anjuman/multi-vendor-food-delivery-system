@@ -1,10 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const ANSI = {
   reset: '\x1b[0m',
   cyan: '\x1b[36m',
+  green: '\x1b[32m',
   magenta: '\x1b[35m',
   red: '\x1b[31m',
   yellow: '\x1b[33m',
@@ -49,7 +52,25 @@ const waitUntilPortBindable = async (port, timeoutMs = 4000) => {
   return false;
 };
 
+const getMlPythonPath = () => {
+  const candidates =
+    process.platform === 'win32'
+      ? [path.resolve('ml', '.venv', 'Scripts', 'python.exe')]
+      : [
+          path.resolve('ml', '.venv', 'bin', 'python'),
+          path.resolve('ml', '.venv', 'bin', 'python3'),
+        ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+};
+
 const getDevCommand = (target) => {
+  if (target.name === 'ml') {
+    return {
+      command: target.pythonBin,
+      args: ['app.py'],
+    };
+  }
+
   const frontendCommand = `npm run dev -- --port ${target.port} --strictPort`;
   const commandText =
     target.name === 'frontend' ? frontendCommand : 'npm run dev';
@@ -74,7 +95,19 @@ const getDevCommand = (target) => {
   };
 };
 
+const mlPythonBin = getMlPythonPath();
 const targets = [
+  ...(mlPythonBin
+    ? [
+        {
+          name: 'ml',
+          cwd: 'ml',
+          color: ANSI.green,
+          port: toPort(process.env.ML_PORT, 8100),
+          pythonBin: mlPythonBin,
+        },
+      ]
+    : []),
   {
     name: 'backend',
     cwd: 'backend',
@@ -88,6 +121,12 @@ const targets = [
     port: toPort(process.env.FRONTEND_PORT, 5173),
   },
 ];
+
+if (!mlPythonBin) {
+  process.stdout.write(
+    `${ANSI.yellow}[ml] ml/.venv not found — skipping ML service (backend will use fallback heuristics).${ANSI.reset}\n`,
+  );
+}
 
 let shuttingDown = false;
 const children = [];
@@ -287,6 +326,7 @@ for (const target of targets) {
   const targetEnv = {
     ...process.env,
     ...(target.name === 'backend' ? { PORT: String(target.port) } : {}),
+    ...(target.name === 'ml' ? { ML_PORT: String(target.port) } : {}),
   };
 
   const child = spawn(command, args, {
