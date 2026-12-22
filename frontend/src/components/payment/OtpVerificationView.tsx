@@ -20,6 +20,7 @@ export interface OtpVerificationViewProps {
   onResend: () => Promise<void>;
   devOtpCode?: string;
   devOtpNotice?: string;
+  simulatorHint?: string;
   loading?: boolean;
   error?: string | null;
   initialCooldown?: number;
@@ -34,6 +35,7 @@ export const OtpVerificationView: React.FC<OtpVerificationViewProps> = ({
   onResend,
   devOtpCode,
   devOtpNotice,
+  simulatorHint,
   loading = false,
   error = null,
   initialCooldown = 60,
@@ -165,6 +167,14 @@ export const OtpVerificationView: React.FC<OtpVerificationViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Legacy saved wallet / simulator routing hint */}
+      {simulatorHint && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{simulatorHint}</span>
+        </div>
+      )}
 
       {/* Dev-only OTP Helper Banner */}
       {devOtpCode && (

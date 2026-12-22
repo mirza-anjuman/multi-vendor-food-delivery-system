@@ -53,6 +53,7 @@ export interface StatusMeta {
 export const STATUS_REGISTRY: Record<string, StatusMeta> = {
   // ── Order lifecycle ──
   pending: { label: "Pending", tone: "warning", icon: Clock },
+  scheduled: { label: "Scheduled", tone: "info", icon: Clock },
   confirmed: { label: "Confirmed", tone: "info", icon: CheckCircle2 },
   preparing: { label: "Preparing", tone: "brand", icon: ChefHat },
   ready: { label: "Ready", tone: "info", icon: PackageCheck },

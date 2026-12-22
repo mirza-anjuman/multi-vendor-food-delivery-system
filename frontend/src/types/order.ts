@@ -155,6 +155,12 @@ export interface Order {
   specialInstructions?: string;
   estimatedDeliveryTime?: string;
   actualDeliveryTime?: string;
+  scheduledFor?: string;
+  isScheduled?: boolean;
+  scheduledReleaseAt?: string;
+  scheduledReleaseStatus?: 'awaiting_release' | 'released' | 'cancelled_before_release';
+  releasedToKitchenAt?: string;
+  refundPending?: boolean;
   etaMinutes?: number;
   etaUpdatedAt?: string;
   cancelReason?: string;

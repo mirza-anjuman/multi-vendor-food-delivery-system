@@ -6,8 +6,8 @@ import mongoose from "mongoose";
 import { NotificationType } from "../models/Notification";
 import { createNotification } from "../services/notification.service";
 import { domainEvents } from "../services/domain-events/domain-events";
-import Order, { OrderStatus } from "../models/Order";
-import { refundCancelledOrder } from "../services/payment/order-refund.service";
+import Order, { OrderStatus, PaymentStatus } from "../models/Order";
+import { processPendingRefundForOrder } from "../services/payment/order-refund.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
 import type { AuthRequest } from "../types";
@@ -207,7 +207,7 @@ export const updateVendorOrderStatus = async (
       const existing = await Order.findOne({
         _id: orderId,
         restaurantId: { $in: restaurantIds },
-      }).select("status");
+      }).select("status paymentStatus isScheduled scheduledReleaseStatus");
       if (!existing) throw new NotFoundError("Order not found");
 
       const allowedTransitions = VENDOR_STATUS_TRANSITIONS[existing.status];
@@ -218,6 +218,7 @@ export const updateVendorOrderStatus = async (
       }
 
       previousStatus = existing.status;
+      const needsRefund = existing.paymentStatus === PaymentStatus.PAID;
       order = await Order.findOneAndUpdate(
         {
           _id: orderId,
@@ -228,6 +229,12 @@ export const updateVendorOrderStatus = async (
           $set: {
             status: OrderStatus.CANCELLED,
             cancelReason,
+            ...(existing.isScheduled && existing.scheduledReleaseStatus === "awaiting_release"
+              ? { scheduledReleaseStatus: "cancelled_before_release" }
+              : {}),
+            ...(needsRefund
+              ? { refundPending: true, refundPendingReason: cancelReason }
+              : {}),
           },
           $push: {
             statusHistory: {
@@ -246,11 +253,16 @@ export const updateVendorOrderStatus = async (
         throw new ValidationError("Order status changed concurrently; please refresh");
       }
 
-      const refundRes = await refundCancelledOrder(order, cancelReason);
-      if (refundRes.refunded && refundRes.refundedAmount > 0) {
-        domainEvents
-          .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
-          .catch(() => {});
+      if (needsRefund) {
+        const refundRes = await processPendingRefundForOrder(order._id, cancelReason);
+        if (refundRes.refunded) {
+          order.paymentStatus = PaymentStatus.REFUNDED;
+        }
+        if (refundRes.refunded && refundRes.refundedAmount > 0) {
+          domainEvents
+            .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
+            .catch(() => {});
+        }
       }
     } else {
       order = await Order.findOne({
@@ -259,6 +271,17 @@ export const updateVendorOrderStatus = async (
       });
 
       if (!order) throw new NotFoundError("Order not found");
+
+      // Prevent starting preparation on a scheduled order before its kitchen release time
+      if (
+        order.isScheduled &&
+        order.scheduledReleaseStatus === "awaiting_release" &&
+        (newStatus === OrderStatus.PREPARING || newStatus === OrderStatus.READY)
+      ) {
+        throw new ValidationError(
+          "Scheduled order cannot be moved to preparing before its scheduled kitchen release time",
+        );
+      }
 
       // Validate status transition
       const allowedTransitions = VENDOR_STATUS_TRANSITIONS[order.status];

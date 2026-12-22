@@ -20,6 +20,7 @@ import DriverProfile from '../models/DriverProfile';
 import { NotificationType } from '../models/Notification';
 import { createNotification } from '../services/notification.service';
 import { paymentProvider } from '../services/payment/payment.provider';
+import { normalizeSimulatorPhone } from '../services/sms-simulator/sms-simulator.service';
 import {
   ActorUser,
   handleGroupSharePaymentSucceeded,
@@ -206,11 +207,16 @@ const finalizePaymentFulfillment = async (
         : session.method.toUpperCase();
       const last4 = session.paymentDetails.last4;
 
-      const alreadyExists = profile.paymentMethods.some(
+      const existingSaved = profile.paymentMethods.find(
         (pm) => pm.provider.toUpperCase() === providerName && pm.last4 === last4,
       );
+      const canonicalWalletPhone = !isCard
+        ? normalizeSimulatorPhone(
+            session.paymentDetails.simulatorPhone || session.paymentDetails.walletNumber,
+          ) || undefined
+        : undefined;
 
-      if (!alreadyExists) {
+      if (!existingSaved) {
         let expiryMonth: number | undefined;
         let expiryYear: number | undefined;
         if (session.paymentDetails.expiry && session.paymentDetails.expiry.includes('/')) {
@@ -224,10 +230,14 @@ const finalizePaymentFulfillment = async (
           provider: providerName,
           token: `tok_${isCard ? 'card' : 'mw'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
           last4,
+          walletNumber: canonicalWalletPhone,
           expiryMonth,
           expiryYear,
           isDefault: profile.paymentMethods.length === 0,
         } as any);
+        await profile.save();
+      } else if (!isCard && !existingSaved.walletNumber && canonicalWalletPhone) {
+        existingSaved.walletNumber = canonicalWalletPhone;
         await profile.save();
       }
     }

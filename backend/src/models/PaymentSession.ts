@@ -38,7 +38,7 @@ export interface IPaymentSession {
   currency: string;
   method: PaymentMethodName;
   status: PaymentSessionStatus;
-  otp?: string;
+  otpHash?: string;
   otpExpiresAt?: Date;
   otpAttempts: number;
   maxOtpAttempts: number;
@@ -50,6 +50,7 @@ export interface IPaymentSession {
     cardHolder?: string;
     expiry?: string;
     walletNumber?: string;
+    simulatorPhone?: string;
   };
   failureReason?: string;
   expiresAt: Date;
@@ -136,7 +137,7 @@ const paymentSessionSchema = new Schema<IPaymentSessionDocument>(
       default: 'pending',
       index: true,
     },
-    otp: {
+    otpHash: {
       type: String,
     },
     otpExpiresAt: {
@@ -164,6 +165,7 @@ const paymentSessionSchema = new Schema<IPaymentSessionDocument>(
       cardHolder: { type: String },
       expiry: { type: String },
       walletNumber: { type: String },
+      simulatorPhone: { type: String },
     },
     failureReason: {
       type: String,

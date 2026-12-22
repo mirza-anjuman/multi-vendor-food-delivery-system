@@ -258,6 +258,10 @@ export interface VendorOrder {
   total: number;
   couponCode?: string;
   specialInstructions?: string;
+  scheduledFor?: string;
+  isScheduled?: boolean;
+  scheduledReleaseAt?: string;
+  scheduledReleaseStatus?: 'awaiting_release' | 'released' | 'cancelled_before_release';
   cancelReason?: string;
   createdAt: string;
   updatedAt: string;
@@ -377,6 +381,16 @@ export interface CreateMenuItemPayload {
   isAvailable?: boolean;
   stockStatus?: 'available' | 'out_of_stock' | 'hidden';
   preparationTime?: number;
+  servingSize?: string;
+  nutritionInfo?: {
+    servingSize?: string;
+    calories?: number;
+    protein?: number;
+    carbs?: number;
+    fat?: number;
+    fiber?: number;
+    sodium?: number;
+  } | null;
 }
 
 export interface UpdateMenuItemPayload extends Omit<

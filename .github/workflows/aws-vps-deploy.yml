@@ -1,0 +1,164 @@
+name: AWS VPS Production Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git branch or tag to deploy on AWS VPS"
+        required: false
+        default: "main"
+      enable_osrm:
+        description: "Enable self-hosted OSRM profile (requires ./data/osrm on VPS)"
+        type: boolean
+        required: false
+        default: false
+      enable_simulator:
+        description: "Enable SMS Simulator demo profile (keep false for real production)"
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags:
+      - "v*.*.*"
+
+concurrency:
+  group: aws-vps-deploy
+  cancel-in-progress: false
+
+jobs:
+  verify-before-deploy:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+    env:
+      NODE_ENV: test
+      MONGODB_URI: mongodb://127.0.0.1:27017/food-delivery-deploy-check
+      JWT_ACCESS_SECRET: deploy-check-access-secret-min-32-chars
+      JWT_REFRESH_SECRET: deploy-check-refresh-secret-min-32-chars
+      UNSUBSCRIBE_JWT_SECRET: deploy-check-unsub-secret-min-32-chars
+      EMAIL_PAYLOAD_SECRET: deploy-check-email-secret-min-32-chars
+      DELIVERY_QUOTE_SECRET: deploy-check-quote-secret-min-32-chars
+      PAYMENT_OTP_HMAC_SECRET: deploy-check-otp-hmac-secret-min-32-chars
+      EMAIL_MODE: sandbox
+      ML_SERVICE_ENABLED: "false"
+      SMS_SIMULATOR_ENABLED: "true"
+      SMS_SIMULATOR_ACCESS_CODE: deploy-check-sim-code
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Backend type-check, build, and tests
+        working-directory: backend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run type-check
+          pnpm run build
+          pnpm test
+
+      - name: Frontend lint, type-check, and build
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm exec tsc --noEmit
+          pnpm run build
+
+      - name: SMS Simulator type-check and build
+        working-directory: sms-simulator
+        run: |
+          npm ci
+          npm run type-check
+          npm run build
+
+      - name: ML pytest suite
+        working-directory: ml
+        run: |
+          pip install -r requirements.txt
+          pytest -v
+
+  deploy-aws-vps:
+    needs: [verify-before-deploy]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate required AWS VPS secrets
+        env:
+          AWS_VPS_HOST: ${{ secrets.AWS_VPS_HOST }}
+          AWS_VPS_USER: ${{ secrets.AWS_VPS_USER }}
+          AWS_VPS_SSH_KEY: ${{ secrets.AWS_VPS_SSH_KEY }}
+          AWS_VPS_APP_DIR: ${{ secrets.AWS_VPS_APP_DIR }}
+        run: |
+          for var in AWS_VPS_HOST AWS_VPS_USER AWS_VPS_SSH_KEY AWS_VPS_APP_DIR; do
+            if [ -z "${!var}" ]; then
+              echo "ERROR: Missing required GitHub Secret: $var"
+              exit 1
+            fi
+          done
+
+      - name: Deploy over SSH with Docker Compose
+        env:
+          AWS_VPS_HOST: ${{ secrets.AWS_VPS_HOST }}
+          AWS_VPS_USER: ${{ secrets.AWS_VPS_USER }}
+          AWS_VPS_PORT: ${{ secrets.AWS_VPS_PORT || '22' }}
+          AWS_VPS_SSH_KEY: ${{ secrets.AWS_VPS_SSH_KEY }}
+          AWS_VPS_APP_DIR: ${{ secrets.AWS_VPS_APP_DIR }}
+          DEPLOY_REF: ${{ inputs.ref || github.ref_name }}
+          ENABLE_OSRM: ${{ inputs.enable_osrm || false }}
+          ENABLE_SIMULATOR: ${{ inputs.enable_simulator || false }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AWS_VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$AWS_VPS_PORT" -H "$AWS_VPS_HOST" >> ~/.ssh/known_hosts
+
+          PROFILES=""
+          if [ "$ENABLE_OSRM" = "true" ]; then
+            PROFILES="$PROFILES --profile osrm"
+          fi
+          if [ "$ENABLE_SIMULATOR" = "true" ]; then
+            PROFILES="$PROFILES --profile simulator"
+          fi
+
+          ssh -i ~/.ssh/deploy_key -p "$AWS_VPS_PORT" "$AWS_VPS_USER@$AWS_VPS_HOST" bash -s -- "$AWS_VPS_APP_DIR" "$DEPLOY_REF" "$PROFILES" << 'EOF'
+            set -euo pipefail
+            APP_DIR="$1"
+            DEPLOY_REF="$2"
+            PROFILES="$3"
+
+            cd "$APP_DIR"
+            if [ ! -f .env.prod ]; then
+              echo "ERROR: $APP_DIR/.env.prod not found on server. Copy .env.prod.example and fill secrets first."
+              exit 1
+            fi
+
+            git fetch --all --tags
+            git checkout "$DEPLOY_REF"
+            git pull --ff-only origin "$DEPLOY_REF" || true
+
+            docker compose --env-file .env.prod -f docker-compose.prod.yml $PROFILES up -d --build --remove-orphans
+            docker image prune -f
+
+            echo "Waiting for health check..."
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1/health >/dev/null; then
+                echo "FoodRush healthy on AWS VPS!"
+                exit 0
+              fi
+              sleep 3
+            done
+
+            echo "ERROR: Health check failed after deploy"
+            docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail=60 backend nginx
+            exit 1
+          EOF
+          rm -f ~/.ssh/deploy_key

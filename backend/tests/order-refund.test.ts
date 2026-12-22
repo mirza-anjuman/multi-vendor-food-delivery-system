@@ -21,6 +21,7 @@ import User from "../src/models/User";
 import VendorProfile from "../src/models/VendorProfile";
 import WalletTransaction from "../src/models/WalletTransaction";
 import { paymentProvider } from "../src/services/payment/payment.provider";
+import { smsSimulatorService } from "../src/services/sms-simulator/sms-simulator.service";
 import { refundCancelledOrder } from "../src/services/payment/order-refund.service";
 import {
   cancelOrder as customerCancelOrder,
@@ -117,8 +118,13 @@ async function createRegularOrder(params: {
     let otp: string | undefined;
     if (sessionRes.requiresOtp) {
       const sess = await PaymentSession.findOne({ sessionId: sessionRes.sessionId });
-      otp = sess?.otp;
-      assert.ok(otp);
+      assert.ok(sess?.otpHash, "Expected hashed OTP on PaymentSession");
+      assert.equal((sess as any).otp, undefined, "Plaintext OTP must never be stored in MongoDB");
+      const simMsg = smsSimulatorService
+        .getMessagesForPhone("01712345678")
+        .find((m) => m.sessionId === sessionRes.sessionId);
+      otp = simMsg?.otp;
+      assert.ok(otp, "Expected OTP in SMS simulator in-memory inbox");
       await paymentProvider.verifyOtp(sessionRes.sessionId, otp);
     }
 
@@ -134,6 +140,8 @@ async function createRegularOrder(params: {
 }
 
 before(async () => {
+  process.env.SMS_SIMULATOR_ENABLED = "true";
+  process.env.SMS_SIMULATOR_ACCESS_CODE = "test-refund-sim-code";
   assertLocalTestDb(TEST_MONGO_URI);
   await mongoose.connect(TEST_MONGO_URI);
 });

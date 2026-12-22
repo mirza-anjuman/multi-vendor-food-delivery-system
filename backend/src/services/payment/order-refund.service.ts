@@ -224,3 +224,69 @@ export async function refundCancelledOrder(
     transactionIds: refundedTxnIds,
   };
 }
+
+/**
+ * Durable pending-refund processor: executes refundCancelledOrder for an order
+ * flagged with `refundPending: true` and clears the flag on success, or records
+ * retry metadata on transient failure so the background worker retries without
+ * ever double-refunding.
+ */
+export async function processPendingRefundForOrder(
+  orderId: string | OrderDocument['_id'],
+  reasonOverride?: string,
+): Promise<OrderRefundResult & { pendingCleared: boolean }> {
+  const order = await Order.findById(orderId);
+  if (!order) {
+    return {
+      refunded: false,
+      alreadyRefunded: false,
+      refundedAmount: 0,
+      transactionIds: [],
+      pendingCleared: false,
+    };
+  }
+
+  const reason =
+    reasonOverride ||
+    order.refundPendingReason ||
+    order.cancelReason ||
+    'Order cancelled';
+
+  try {
+    const result = await refundCancelledOrder(order, reason);
+
+    await Order.updateOne(
+      { _id: order._id },
+      {
+        $set: {
+          refundPending: false,
+          lastRefundError: undefined,
+        },
+        $inc: { refundAttempts: 1 },
+      },
+    );
+    order.refundPending = false;
+
+    return { ...result, pendingCleared: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await Order.updateOne(
+      { _id: order._id },
+      {
+        $set: {
+          refundPending: true,
+          refundPendingReason: reason,
+          lastRefundError: message.slice(0, 500),
+        },
+        $inc: { refundAttempts: 1 },
+      },
+    );
+    return {
+      refunded: false,
+      alreadyRefunded: false,
+      refundedAmount: 0,
+      transactionIds: [],
+      pendingCleared: false,
+    };
+  }
+}

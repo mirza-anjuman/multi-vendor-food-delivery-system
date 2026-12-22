@@ -29,6 +29,7 @@ import vendorRoutes from "./vendor.routes";
 import deliveryRoutes from "./delivery.routes";
 import menuItemFeaturesRoutes from "./menu-item-features.routes";
 import recommendationRoutes from "./recommendation.routes";
+import smsSimulatorRoutes from "./sms-simulator.routes";
 
 const router: Router = Router();
 
@@ -38,6 +39,7 @@ router.use("/payments", paymentRoutes);
 router.use("/reservations", reservationRoutes);
 router.use("/menu-items", menuItemFeaturesRoutes);
 router.use("/recommendations", recommendationRoutes);
+router.use("/sms-simulator", smsSimulatorRoutes);
 
 router.use("/auth", authRoutes);
 router.use("/users", userRoutes);

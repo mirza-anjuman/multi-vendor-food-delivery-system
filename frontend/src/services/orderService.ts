@@ -29,6 +29,31 @@ const extractError = (error: unknown): ApiResponse => {
   return { success: false, message: "An unexpected error occurred." };
 };
 
+export interface CustomerNutritionSummary {
+  days: number;
+  ordersAnalyzed: number;
+  totalItemsOrdered: number;
+  coveredItems: number;
+  unavailableItems: number;
+  vendorBackedItems: number;
+  datasetEstimatedItems: number;
+  totals: {
+    caloriesMin: number;
+    caloriesMax: number;
+    caloriesMid: number;
+    proteinGrams: number;
+    carbsGrams: number;
+    fatGrams: number;
+  };
+  averagePerOrder: {
+    caloriesMid: number;
+    proteinGrams: number;
+    carbsGrams: number;
+    fatGrams: number;
+  };
+  disclaimer: string;
+}
+
 /** Payload for createOrderFromCart — no items, server reads from cart */
 export interface CreateOrderFromCartPayload {
   deliveryAddress: {
@@ -42,6 +67,7 @@ export interface CreateOrderFromCartPayload {
   couponCode?: string;
   specialInstructions?: string;
   tipAmount?: number;
+  scheduledFor?: string;
   quoteSignature?: string;
   expectedChargedFee?: number;
 }
@@ -200,6 +226,22 @@ const orderService = {
           isAvailable: boolean;
           unavailableReason?: string;
         }[];
+      }>;
+    }
+  },
+
+  /** GET /api/orders/nutrition-summary?days=30 */
+  async getNutritionSummary(
+    days = 30,
+  ): Promise<ApiResponse<{ summary: CustomerNutritionSummary }>> {
+    try {
+      const response = await httpClient.get<
+        ApiResponse<{ summary: CustomerNutritionSummary }>
+      >(`/api/orders/nutrition-summary?days=${days}`);
+      return response.data;
+    } catch (error: unknown) {
+      return extractError(error) as ApiResponse<{
+        summary: CustomerNutritionSummary;
       }>;
     }
   },

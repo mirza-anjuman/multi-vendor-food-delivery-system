@@ -167,6 +167,18 @@ const exploreService = {
       return extractError(error) as ApiResponse<ExploreMenuResponseData>;
     }
   },
+
+  /** GET /api/explore/feature-flags — Public platform feature toggles */
+  async getFeatureFlags(): Promise<ApiResponse<{ scheduledOrders: boolean }>> {
+    try {
+      const response = await httpClient.get<
+        ApiResponse<{ scheduledOrders: boolean }>
+      >("/api/explore/feature-flags");
+      return response.data;
+    } catch (error: unknown) {
+      return extractError(error) as ApiResponse<{ scheduledOrders: boolean }>;
+    }
+  },
 };
 
 export default exploreService;

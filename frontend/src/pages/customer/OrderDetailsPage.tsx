@@ -534,10 +534,24 @@ const OrderDetailsPage: React.FC = () => {
               </h1>
               <StatusBadge status={order.status} size="sm" />
               {isGroupOrder && <StatusBadge status="group_order" size="sm" />}
+              {order.isScheduled && order.scheduledFor && (
+                <StatusBadge status="scheduled" size="sm" />
+              )}
             </div>
             <p className="text-sm text-gray-500">
               Placed on {formatDateTime(order.createdAt)}
+              {order.isScheduled && order.scheduledFor
+                ? ` · Scheduled delivery: ${formatDateTime(order.scheduledFor)}`
+                : ''}
             </p>
+            {order.isScheduled &&
+              order.scheduledReleaseStatus === 'awaiting_release' &&
+              order.scheduledReleaseAt &&
+              order.status !== 'cancelled' && (
+                <p className="text-xs text-blue-700 mt-1">
+                  Kitchen release scheduled at {formatDateTime(order.scheduledReleaseAt)} (Asia/Dhaka).
+                </p>
+              )}
           </div>
           <div className="flex gap-2 flex-wrap">
             {canCancel && (

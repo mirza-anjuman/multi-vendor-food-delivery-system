@@ -130,6 +130,7 @@ export interface IPaymentMethod {
   provider: string;
   token: string;
   last4: string;
+  walletNumber?: string;
   isDefault: boolean;
   expiryMonth?: number;
   expiryYear?: number;

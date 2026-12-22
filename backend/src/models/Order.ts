@@ -143,6 +143,14 @@ export interface IOrder {
   etaMinutes?: number;
   etaUpdatedAt?: Date;
   scheduledFor?: Date;
+  isScheduled?: boolean;
+  scheduledReleaseAt?: Date;
+  scheduledReleaseStatus?: 'awaiting_release' | 'released' | 'cancelled_before_release';
+  releasedToKitchenAt?: Date;
+  refundPending?: boolean;
+  refundPendingReason?: string;
+  refundAttempts?: number;
+  lastRefundError?: string;
   vendorAcceptedAt?: Date;
   deliveryProof?: IDeliveryProof;
   refundLineItems: IRefundLineItem[];
@@ -362,6 +370,17 @@ const orderSchema = new Schema<IOrder>(
     etaMinutes: { type: Number, min: 0 },
     etaUpdatedAt: { type: Date },
     scheduledFor: { type: Date },
+    isScheduled: { type: Boolean, default: false },
+    scheduledReleaseAt: { type: Date },
+    scheduledReleaseStatus: {
+      type: String,
+      enum: ['awaiting_release', 'released', 'cancelled_before_release'],
+    },
+    releasedToKitchenAt: { type: Date },
+    refundPending: { type: Boolean, default: false },
+    refundPendingReason: { type: String, maxlength: 300 },
+    refundAttempts: { type: Number, default: 0 },
+    lastRefundError: { type: String, maxlength: 500 },
     vendorAcceptedAt: { type: Date },
     deliveryProof: { type: deliveryProofSchema },
     refundLineItems: { type: [refundLineItemSchema], default: [] },
@@ -375,6 +394,8 @@ orderSchema.index({ restaurantId: 1, status: 1 });
 orderSchema.index({ groupOrderId: 1 });
 orderSchema.index({ groupCartId: 1 }, { unique: true, sparse: true });
 orderSchema.index({ participantIds: 1, createdAt: -1 });
+orderSchema.index({ isScheduled: 1, scheduledReleaseStatus: 1, scheduledReleaseAt: 1 });
+orderSchema.index({ refundPending: 1 });
 
 const Order: Model<IOrder> = mongoose.model<IOrder>('Order', orderSchema);
 

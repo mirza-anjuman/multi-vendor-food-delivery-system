@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import menuService, { NutritionData } from "@/services/menuService";
-import { Flame } from "lucide-react";
+import { Flame, Info } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 
 interface NutritionEstimateBlockProps {
@@ -36,7 +36,6 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
     };
   }, [itemId]);
 
-  // If loading, render minimal skeleton
   if (isLoading) {
     return (
       <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-xs">
@@ -46,18 +45,38 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
     );
   }
 
-  // If feature is disabled, or no nutrition data available, hide block completely
   if (!nutrition || !nutrition.enabled || nutrition.source === "none") {
     return null;
   }
 
-  // Display values
+  // Honest "unavailable" state for low-confidence or unlisted dishes
+  if (nutrition.source === "unavailable" || nutrition.status === "unavailable") {
+    return (
+      <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Flame className="h-4 w-4 text-gray-400" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900">
+              Nutrition Information
+            </h3>
+          </div>
+          <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600">
+            Unavailable
+          </span>
+        </div>
+        <p className="mt-2 text-xs text-gray-500">
+          Nutrition information is unavailable for this dish. Neither restaurant-supplied facts nor a high-confidence food composition table match exist.
+        </p>
+      </div>
+    );
+  }
+
   const isVendor = nutrition.source === "vendor";
   const calDisplay = isVendor
     ? `${nutrition.calories} kcal`
     : nutrition.caloriesMin && nutrition.caloriesMax
-    ? `${nutrition.caloriesMin} – ${nutrition.caloriesMax} kcal`
-    : null;
+      ? `${nutrition.caloriesMin} – ${nutrition.caloriesMax} kcal`
+      : null;
 
   if (!calDisplay) {
     return null;
@@ -65,15 +84,15 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
 
   return (
     <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-xs">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Flame className="h-4 w-4 text-orange-500" />
           <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900">
-            Nutrition (Estimate)
+            {isVendor ? "Nutrition Facts" : "Nutrition (Estimate)"}
           </h3>
         </div>
-        <span className="rounded-md bg-gray-50 px-2 py-0.5 text-[10px] font-medium text-gray-500">
-          {nutrition.label || (isVendor ? "Provided by restaurant" : "AI estimate")}
+        <span className="rounded-md bg-orange-50 px-2 py-0.5 text-[10px] font-medium text-orange-700">
+          {nutrition.label || (isVendor ? "Provided by restaurant" : "Estimate")}
         </span>
       </div>
 
@@ -86,7 +105,6 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
         </span>
       </div>
 
-      {/* Macros row */}
       {(nutrition.proteinGrams !== undefined ||
         nutrition.carbsGrams !== undefined ||
         nutrition.fatGrams !== undefined) && (
@@ -97,7 +115,7 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
                 Protein
               </span>
               <span className="text-xs font-bold text-gray-800">
-                ~{nutrition.proteinGrams}g
+                {isVendor ? `${nutrition.proteinGrams}g` : `~${nutrition.proteinGrams}g`}
               </span>
             </div>
           )}
@@ -107,7 +125,7 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
                 Carbs
               </span>
               <span className="text-xs font-bold text-gray-800">
-                ~{nutrition.carbsGrams}g
+                {isVendor ? `${nutrition.carbsGrams}g` : `~${nutrition.carbsGrams}g`}
               </span>
             </div>
           )}
@@ -117,17 +135,34 @@ export const NutritionEstimateBlock: React.FC<NutritionEstimateBlockProps> = ({
                 Fat
               </span>
               <span className="text-xs font-bold text-gray-800">
-                ~{nutrition.fatGrams}g
+                {isVendor ? `${nutrition.fatGrams}g` : `~${nutrition.fatGrams}g`}
               </span>
             </div>
           )}
         </div>
       )}
 
+      {!isVendor && (nutrition.portionAssumption || nutrition.sourceCitation) && (
+        <div className="mt-2.5 space-y-1 rounded-lg bg-gray-50 p-2 text-[10px] text-gray-600">
+          {nutrition.portionAssumption && (
+            <p className="flex items-start gap-1">
+              <Info className="h-3 w-3 shrink-0 mt-0.5 text-gray-400" />
+              <span>{nutrition.portionAssumption}</span>
+            </p>
+          )}
+          {nutrition.sourceCitation && (
+            <p className="text-gray-500">
+              <strong className="font-semibold text-gray-600">Source:</strong>{" "}
+              {nutrition.sourceCitation}
+            </p>
+          )}
+        </div>
+      )}
+
       <p className="mt-2 text-[10px] text-gray-400 italic">
         {isVendor
-          ? "Provided directly by the kitchen. Actual values may vary by portion."
-          : "AI estimate based on standard dish preparation. Not intended as medical or allergen advice."}
+          ? "Provided directly by the restaurant. Actual values may vary slightly by preparation."
+          : "Estimate based on published food composition tables (±15% portion variance). Not medical or allergen advice."}
       </p>
     </div>
   );
