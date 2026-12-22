@@ -9,7 +9,9 @@ import mongoose, { Types } from "mongoose";
 import "dotenv/config";
 
 import { UserRole } from "../src/config/constants";
+import Cart from "../src/models/Cart";
 import CustomerProfile from "../src/models/CustomerProfile";
+import DeliverySettings from "../src/models/DeliverySettings";
 import MenuItem from "../src/models/MenuItem";
 import Order, { OrderStatus, PaymentStatus } from "../src/models/Order";
 import PaymentSession from "../src/models/PaymentSession";
@@ -20,7 +22,10 @@ import VendorProfile from "../src/models/VendorProfile";
 import WalletTransaction from "../src/models/WalletTransaction";
 import { paymentProvider } from "../src/services/payment/payment.provider";
 import { refundCancelledOrder } from "../src/services/payment/order-refund.service";
-import { cancelOrder as customerCancelOrder } from "../src/controllers/order.controller";
+import {
+  cancelOrder as customerCancelOrder,
+  createOrderFromCart,
+} from "../src/controllers/order.controller";
 import { updateVendorOrderStatus } from "../src/controllers/vendor-order.controller";
 import { cancelOrder as adminCancelOrder } from "../src/controllers/admin.orders.controller";
 
@@ -370,4 +375,158 @@ test("admin cancelOrder controller refunds paid regular order automatically", as
 
   const profile = await CustomerProfile.findOne({ userId: customerId });
   assert.equal(profile?.walletBalance, 1000);
+});
+
+test("crash recovery (Crash Point 1): crash between claiming refund and crediting wallet recovers exactly once under concurrent retries", async () => {
+  const order = await createRegularOrder({ paymentMethod: "wallet", total: 310, pay: true });
+  assert.ok(order.transactionId);
+
+  let profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 690);
+
+  // Simulate process crash immediately after claimRefund() — BEFORE completePendingWalletCredits()
+  const claim = await paymentProvider.claimRefund(
+    order.transactionId,
+    310,
+    "Cancelled before crash",
+  );
+  assert.equal(claim.walletCreditPending, true);
+
+  let txn = await PaymentTransaction.findOne({ transactionId: order.transactionId });
+  assert.equal(txn?.status, "refunded");
+  assert.equal(txn?.refundEntries?.[0]?.walletCreditPending, true);
+  profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 690);
+
+  // Simulate restart recovery + concurrent refund retries racing simultaneously
+  const [rec1, rec2, retried] = await Promise.all([
+    paymentProvider.recoverPendingRefunds(),
+    paymentProvider.recoverPendingRefunds(),
+    refundCancelledOrder(order, "Retry after restart"),
+  ]);
+  assert.ok(rec1.recoveredTransactions + rec2.recoveredTransactions >= 1);
+  assert.equal(retried.alreadyRefunded, true);
+
+  // Wallet credited EXACTLY ONCE (690 + 310 = 1000), ledger has 1 entry, pending flag cleared
+  profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 1000);
+  assert.ok(profile?.appliedRefundIds?.includes(claim.refundId));
+
+  const walletTxns = await WalletTransaction.find({ userId: customerId, type: "refund" });
+  assert.equal(walletTxns.length, 1);
+  assert.equal(walletTxns[0].refundId, claim.refundId);
+
+  txn = await PaymentTransaction.findOne({ transactionId: order.transactionId });
+  assert.equal(txn?.refundEntries?.[0]?.walletCreditPending, false);
+  assert.ok(txn?.refundEntries?.[0]?.walletCreditedAt);
+
+  const finalOrder = await Order.findById(order._id);
+  assert.equal(finalOrder?.paymentStatus, PaymentStatus.REFUNDED);
+});
+
+test("crash recovery (Crash Point 2): crash after crediting wallet but before ledger/flag clear never double-credits", async () => {
+  const order = await createRegularOrder({ paymentMethod: "wallet", total: 240, pay: true });
+  assert.ok(order.transactionId);
+
+  const claim = await paymentProvider.claimRefund(order.transactionId, 240, "Crash point 2");
+
+  // Simulate CustomerProfile atomic credit succeeding right before process crashes
+  await CustomerProfile.findOneAndUpdate(
+    { userId: customerId, appliedRefundIds: { $ne: claim.refundId } },
+    { $inc: { walletBalance: 240 }, $push: { appliedRefundIds: claim.refundId } },
+  );
+
+  let profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 1000);
+  assert.equal(await WalletTransaction.countDocuments({ userId: customerId, type: "refund" }), 0);
+
+  await paymentProvider.recoverPendingRefunds();
+
+  // Wallet balance MUST STILL BE 1000 (no double credit!), ledger created once, pending flag cleared
+  profile = await CustomerProfile.findOne({ userId: customerId });
+  assert.equal(profile?.walletBalance, 1000);
+  assert.equal(await WalletTransaction.countDocuments({ userId: customerId, type: "refund" }), 1);
+
+  const txn = await PaymentTransaction.findOne({ transactionId: order.transactionId });
+  assert.equal(txn?.refundEntries?.[0]?.walletCreditPending, false);
+});
+
+test("checkout createOrderFromCart creates a genuine multi-item order (items.length === 2)", async () => {
+  await DeliverySettings.create({
+    minFee: 10,
+    includedKm: 2,
+    includedDistanceFee: 20,
+    perKmRate: 8,
+    maxFee: 200,
+    maxDeliveryDistanceKm: 15,
+    detourFactor: 1.3,
+  });
+
+  const fries = await MenuItem.create({
+    restaurantId,
+    name: "Crispy French Fries",
+    description: "Golden fries",
+    price: 120,
+    isAvailable: true,
+    stockStatus: "available",
+  });
+
+  await Cart.create({
+    userId: customerId,
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    items: [
+      {
+        key: `${restaurantId.toString()}::${menuItemId.toString()}`,
+        restaurantId,
+        restaurantName: "Refund Kitchen",
+        menuItemId,
+        name: "Classic Beef Burger",
+        price: 400,
+        quantity: 1,
+        variants: [],
+        addons: [],
+      },
+      {
+        key: `${restaurantId.toString()}::${fries._id.toString()}`,
+        restaurantId,
+        restaurantName: "Refund Kitchen",
+        menuItemId: fries._id,
+        name: "Crispy French Fries",
+        price: 120,
+        quantity: 2,
+        variants: [],
+        addons: [],
+      },
+    ],
+  });
+
+  const customerUser = await User.findById(customerId);
+  assert.ok(customerUser);
+
+  const { res, state } = makeMockRes();
+  let caughtErr: unknown = null;
+  const req = {
+    body: {
+      deliveryAddress: {
+        street: "House 12, Zindabazar",
+        area: "Zindabazar",
+        district: "Sylhet",
+        coordinates: { latitude: 24.8965, longitude: 91.871 },
+      },
+      paymentMethod: "cash_on_delivery",
+    },
+    user: customerUser,
+  } as unknown as import("express").Request;
+
+  await createOrderFromCart(req, res, (err?: unknown) => {
+    caughtErr = err;
+  });
+
+  assert.equal(caughtErr, null);
+  assert.equal(state.statusCode, 201);
+
+  const createdOrders = await Order.find({ customerId });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].items.length, 2, "Checkout must persist all items in a single multi-item order");
+  assert.equal(createdOrders[0].subtotal, 400 + 120 * 2);
 });

@@ -549,9 +549,15 @@ export class LocalPaymentProvider implements IPaymentProvider {
   }
 
   /**
-   * Issues refund against a transaction atomically to prevent double refunds under concurrency.
+   * Step 1 (Atomic Claim): Reserves a refund entry on PaymentTransaction so concurrent
+   * callers cannot double-claim and crashes before wallet crediting remain durable and recoverable.
    */
-  async refund(transactionId: string, amount: number, reason: string): Promise<boolean> {
+  async claimRefund(
+    transactionId: string,
+    amount: number,
+    reason: string,
+    explicitRefundId?: string,
+  ): Promise<{ refundId: string; amount: number; walletCreditPending: boolean }> {
     const refundPaisa = Math.round(amount * 100);
     if (!Number.isFinite(refundPaisa) || refundPaisa <= 0) {
       throw new ValidationError('Invalid refund amount');
@@ -561,12 +567,15 @@ export class LocalPaymentProvider implements IPaymentProvider {
     if (!existing) throw new NotFoundError('Transaction not found');
 
     const refundRounded = refundPaisa / 100;
+    const refundId =
+      explicitRefundId || `rfnd_${transactionId}_${crypto.randomBytes(6).toString('hex')}`;
+    const needsWalletCredit = existing.paymentMethod === 'wallet';
 
-    // Atomically claim the refund increment so concurrent callers cannot double-refund
     const claimed = await PaymentTransaction.findOneAndUpdate(
       {
         transactionId,
         status: { $ne: 'refunded' },
+        'refundEntries.refundId': { $ne: refundId },
         $expr: {
           $lte: [
             {
@@ -582,6 +591,15 @@ export class LocalPaymentProvider implements IPaymentProvider {
       {
         $inc: { refundedAmount: refundRounded },
         $set: { refundReason: reason },
+        $push: {
+          refundEntries: {
+            refundId,
+            amount: refundRounded,
+            reason,
+            walletCreditPending: needsWalletCredit,
+            createdAt: new Date(),
+          },
+        },
       },
       { new: true },
     );
@@ -590,7 +608,7 @@ export class LocalPaymentProvider implements IPaymentProvider {
       throw new ValidationError('Invalid refund amount');
     }
 
-    // Normalize rounding and finalize refunded status when full amount is refunded
+    // Normalize rounding and finalize refunded status when full amount is claimed
     const newRefundedPaisa = Math.round((claimed.refundedAmount || 0) * 100);
     const totalAmountPaisa = Math.round(claimed.amount * 100);
     const isFullyRefunded = newRefundedPaisa >= totalAmountPaisa;
@@ -605,37 +623,142 @@ export class LocalPaymentProvider implements IPaymentProvider {
       },
     );
 
-    // If payment was made with wallet, atomically credit customer's wallet balance once
-    if (claimed.paymentMethod === 'wallet') {
-      const updatedProfile = await CustomerProfile.findOneAndUpdate(
-        { userId: claimed.payerId },
-        { $inc: { walletBalance: refundRounded } },
-        { new: true },
-      );
-      if (updatedProfile) {
-        const balanceAfter = Math.round(updatedProfile.walletBalance * 100) / 100;
-        const balanceBefore = Math.round((balanceAfter - refundRounded) * 100) / 100;
-        if (updatedProfile.walletBalance !== balanceAfter) {
-          await CustomerProfile.updateOne(
-            { _id: updatedProfile._id },
-            { $set: { walletBalance: balanceAfter } },
-          );
+    return {
+      refundId,
+      amount: refundRounded,
+      walletCreditPending: needsWalletCredit,
+    };
+  }
+
+  /**
+   * Step 2 (Idempotent Wallet Credit Completion): Safely completes any pending wallet
+   * refund credits on a PaymentTransaction. Safe to call after any crash point and
+   * safe under concurrency because CustomerProfile guards credit with `appliedRefundIds`.
+   */
+  async completePendingWalletCredits(transactionId: string): Promise<number> {
+    const txn = await PaymentTransaction.findOne({ transactionId });
+    if (!txn || !txn.refundEntries || txn.refundEntries.length === 0) {
+      return 0;
+    }
+
+    let completedCount = 0;
+
+    for (const entry of txn.refundEntries) {
+      if (!entry.walletCreditPending) continue;
+
+      if (txn.paymentMethod === 'wallet') {
+        // Atomic single-document credit guarded by appliedRefundIds — impossible to double-credit
+        const creditedProfile = await CustomerProfile.findOneAndUpdate(
+          {
+            userId: txn.payerId,
+            appliedRefundIds: { $ne: entry.refundId },
+          },
+          {
+            $inc: { walletBalance: entry.amount },
+            $push: { appliedRefundIds: entry.refundId },
+          },
+          { new: true },
+        );
+
+        let balanceAfter: number;
+        let balanceBefore: number;
+        if (creditedProfile) {
+          balanceAfter = Math.round(creditedProfile.walletBalance * 100) / 100;
+          balanceBefore = Math.round((balanceAfter - entry.amount) * 100) / 100;
+          if (creditedProfile.walletBalance !== balanceAfter) {
+            await CustomerProfile.updateOne(
+              { _id: creditedProfile._id },
+              { $set: { walletBalance: balanceAfter } },
+            );
+          }
+        } else {
+          // Already credited before a crash — fetch current balance for idempotent ledger upsert
+          const currentProfile = await CustomerProfile.findOne({ userId: txn.payerId });
+          balanceAfter = Math.round((currentProfile?.walletBalance ?? entry.amount) * 100) / 100;
+          balanceBefore = Math.max(0, Math.round((balanceAfter - entry.amount) * 100) / 100);
         }
 
-        await WalletTransaction.create({
-          userId: claimed.payerId,
-          amount: refundRounded,
-          type: 'refund',
-          status: 'completed',
-          orderId: claimed.orderId,
-          transactionRef: transactionId,
-          description: `Refund for Transaction ${transactionId}: ${reason}`,
-          balanceBefore,
-          balanceAfter,
-        });
+        // Idempotent ledger entry keyed by unique sparse refundId
+        await WalletTransaction.updateOne(
+          { refundId: entry.refundId },
+          {
+            $setOnInsert: {
+              userId: txn.payerId,
+              amount: entry.amount,
+              type: 'refund',
+              status: 'completed',
+              orderId: txn.orderId,
+              transactionRef: transactionId,
+              refundId: entry.refundId,
+              description: `Refund for Transaction ${transactionId}: ${entry.reason}`,
+              balanceBefore,
+              balanceAfter,
+            },
+          },
+          { upsert: true },
+        );
+      }
+
+      // Clear pending flag atomically on the ledger entry
+      await PaymentTransaction.updateOne(
+        {
+          _id: txn._id,
+          'refundEntries.refundId': entry.refundId,
+          'refundEntries.walletCreditPending': true,
+        },
+        {
+          $set: {
+            'refundEntries.$.walletCreditPending': false,
+            'refundEntries.$.walletCreditedAt': new Date(),
+          },
+        },
+      );
+      completedCount += 1;
+    }
+
+    return completedCount;
+  }
+
+  /**
+   * Startup / periodic recovery sweeper: finishes any wallet refund credits interrupted
+   * by a process crash between claiming on PaymentTransaction and crediting CustomerProfile.
+   */
+  async recoverPendingRefunds(): Promise<{ recoveredTransactions: number; recoveredCredits: number }> {
+    const pendingTxns = await PaymentTransaction.find({
+      'refundEntries.walletCreditPending': true,
+    }).select('transactionId sessionId orderId status');
+
+    let recoveredCredits = 0;
+    for (const txn of pendingTxns) {
+      recoveredCredits += await this.completePendingWalletCredits(txn.transactionId);
+      if (txn.status === 'refunded') {
+        if (txn.sessionId) {
+          await PaymentSession.updateOne(
+            { sessionId: txn.sessionId },
+            { $set: { status: 'refunded' } },
+          );
+        }
+        if (txn.orderId) {
+          await Order.updateOne(
+            { _id: txn.orderId, paymentStatus: PaymentStatus.PAID },
+            { $set: { paymentStatus: PaymentStatus.REFUNDED } },
+          );
+        }
       }
     }
 
+    return {
+      recoveredTransactions: pendingTxns.length,
+      recoveredCredits,
+    };
+  }
+
+  /**
+   * Issues refund against a transaction atomically and crash-safely.
+   */
+  async refund(transactionId: string, amount: number, reason: string): Promise<boolean> {
+    await this.claimRefund(transactionId, amount, reason);
+    await this.completePendingWalletCredits(transactionId);
     return true;
   }
 }

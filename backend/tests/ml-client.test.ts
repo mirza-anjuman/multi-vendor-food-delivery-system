@@ -8,11 +8,16 @@
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import cookieParser from "cookie-parser";
+import express from "express";
 import mongoose, { Types } from "mongoose";
 import "dotenv/config";
 
+import { UserRole } from "../src/config/constants";
 import MenuItem from "../src/models/MenuItem";
 import Restaurant from "../src/models/Restaurant";
+import User from "../src/models/User";
+import recommendationRoutes from "../src/routes/recommendation.routes";
 import { mlClient, MlCircuitBreaker } from "../src/services/ml/ml-client.service";
 import {
   getCheckoutRecommendations,
@@ -37,6 +42,7 @@ let colaId: Types.ObjectId;
 let stubServer: http.Server | null = null;
 let stubPort = 0;
 let stubCalls = 0;
+let retrainCalls = 0;
 let receivedApiKey: string | undefined;
 let stubShouldFail = false;
 
@@ -68,6 +74,13 @@ before(async () => {
     if (stubShouldFail) {
       res.writeHead(503, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ detail: "Unavailable" }));
+      return;
+    }
+
+    if (req.url === "/admin/retrain") {
+      retrainCalls += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "retrained", metadata: { model_version: "stub-v2" } }));
       return;
     }
 
@@ -127,6 +140,7 @@ beforeEach(async () => {
   await mongoose.connection.dropDatabase();
   mlClient.resetForTesting();
   stubCalls = 0;
+  retrainCalls = 0;
   receivedApiKey = undefined;
   stubShouldFail = false;
 
@@ -266,4 +280,92 @@ test("wrong API key causes ML 401 and degrades cleanly to fallback", async () =>
   });
   assert.equal(checkout.source, "fallback");
   assert.ok(checkout.items.length >= 1);
+});
+
+test("POST /api/recommendations/retrain strictly enforces admin-only RBAC (401 unauth, 403 non-admin, 200 admin)", async () => {
+  const testApp = express();
+  testApp.use(express.json());
+  testApp.use(cookieParser());
+  testApp.use("/api/recommendations", recommendationRoutes);
+
+  const server = http.createServer(testApp);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const [customer, vendor, driver, admin] = await Promise.all([
+      User.create({
+        email: "cust.retrain@test.com",
+        password: "Password@123",
+        firstName: "Cust",
+        lastName: "User",
+        role: UserRole.CUSTOMER,
+        isEmailVerified: true,
+        isActive: true,
+      }),
+      User.create({
+        email: "vend.retrain@test.com",
+        password: "Password@123",
+        firstName: "Vend",
+        lastName: "User",
+        role: UserRole.VENDOR,
+        isEmailVerified: true,
+        isActive: true,
+      }),
+      User.create({
+        email: "drv.retrain@test.com",
+        password: "Password@123",
+        firstName: "Drv",
+        lastName: "User",
+        role: UserRole.DRIVER,
+        isEmailVerified: true,
+        isActive: true,
+      }),
+      User.create({
+        email: "adm.retrain@test.com",
+        password: "Password@123",
+        firstName: "Adm",
+        lastName: "User",
+        role: UserRole.ADMIN,
+        isEmailVerified: true,
+        isActive: true,
+      }),
+    ]);
+
+    // 1. Unauthenticated -> 401
+    const unauthRes = await fetch(`${baseUrl}/api/recommendations/retrain`, { method: "POST" });
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Customer, Vendor, Driver -> 403
+    for (const nonAdmin of [customer, vendor, driver]) {
+      const { accessToken } = nonAdmin.generateAuthToken();
+      const forbiddenRes = await fetch(`${baseUrl}/api/recommendations/retrain`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      assert.equal(
+        forbiddenRes.status,
+        403,
+        `Role ${nonAdmin.role} must be rejected with 403 on /retrain`,
+      );
+    }
+    assert.equal(retrainCalls, 0, "Non-admin callers must never reach ML /admin/retrain");
+
+    // 3. Admin -> 200 and reaches ML /admin/retrain with X-ML-API-Key
+    const { accessToken: adminToken } = admin.generateAuthToken();
+    const okRes = await fetch(`${baseUrl}/api/recommendations/retrain`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as { success: boolean; data?: { status?: string } };
+    assert.equal(body.success, true);
+    assert.equal(body.data?.status, "retrained");
+    assert.equal(retrainCalls, 1);
+    assert.equal(receivedApiKey, "test-ml-secret");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

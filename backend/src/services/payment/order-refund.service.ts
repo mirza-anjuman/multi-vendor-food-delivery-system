@@ -37,10 +37,18 @@ export async function refundSingleTransactionOnce(
 
   const remainingPaisa = toPaisa(txn.amount) - toPaisa(txn.refundedAmount ?? 0);
   if (txn.status === 'refunded' || remainingPaisa <= 0) {
+    // Always complete any interrupted pending wallet credit before returning
+    await paymentProvider.completePendingWalletCredits(transactionId);
     if (txn.status !== 'refunded') {
       await PaymentTransaction.updateOne(
         { transactionId },
         { $set: { status: 'refunded', refundedAmount: txn.amount } },
+      );
+    }
+    if (txn.sessionId) {
+      await PaymentSession.updateOne(
+        { sessionId: txn.sessionId },
+        { $set: { status: 'refunded' } },
       );
     }
     return { refundedAmount: 0, alreadyRefunded: true };

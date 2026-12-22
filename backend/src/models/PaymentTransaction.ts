@@ -2,6 +2,15 @@ import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 
 export type TransactionStatus = 'pending' | 'success' | 'failed' | 'refunded';
 
+export interface IRefundLedgerEntry {
+  refundId: string;
+  amount: number;
+  reason: string;
+  walletCreditPending: boolean;
+  walletCreditedAt?: Date;
+  createdAt: Date;
+}
+
 export interface IPaymentTransaction {
   transactionId: string;
   sessionId?: string;
@@ -29,6 +38,7 @@ export interface IPaymentTransaction {
   metadata?: Record<string, unknown>;
   refundedAmount: number;
   refundReason?: string;
+  refundEntries?: IRefundLedgerEntry[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -134,12 +144,27 @@ const paymentTransactionSchema = new Schema<IPaymentTransactionDocument>(
     refundReason: {
       type: String,
     },
+    refundEntries: {
+      type: [
+        {
+          refundId: { type: String, required: true },
+          amount: { type: Number, required: true, min: 0 },
+          reason: { type: String, required: true },
+          walletCreditPending: { type: Boolean, default: false },
+          walletCreditedAt: { type: Date },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      _id: false,
+    },
   },
   { timestamps: true },
 );
 
 paymentTransactionSchema.index({ createdAt: -1 });
 paymentTransactionSchema.index({ paymentMethod: 1, status: 1 });
+paymentTransactionSchema.index({ 'refundEntries.walletCreditPending': 1 });
 
 const PaymentTransaction: Model<IPaymentTransactionDocument> =
   mongoose.model<IPaymentTransactionDocument>(

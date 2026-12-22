@@ -149,6 +149,7 @@ export interface ICustomerProfile {
   favoriteRestaurants: Types.ObjectId[];
   paymentMethods: IPaymentMethod[];
   walletBalance: number;
+  appliedRefundIds?: string[];
   loyaltyPoints: number;
   tier: CustomerTier;
   totalOrders: number;

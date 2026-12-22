@@ -11,6 +11,7 @@ export interface IWalletTransaction {
   orderId?: Types.ObjectId;
   paymentSessionId?: string;
   transactionRef?: string;
+  refundId?: string;
   description: string;
   balanceBefore: number;
   balanceAfter: number;
@@ -56,6 +57,12 @@ const walletTransactionSchema = new Schema<IWalletTransactionDocument>(
     transactionRef: {
       type: String,
       trim: true,
+    },
+    refundId: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
     },
     description: {
       type: String,

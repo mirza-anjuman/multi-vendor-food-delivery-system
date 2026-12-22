@@ -118,11 +118,16 @@ import { validateEmailConfig } from './services/email/email-config';
 import { emailWorker } from './services/email/email-worker';
 import { emailScheduler } from './services/email/email-scheduler';
 import { groupOrderScheduler } from './services/group-order/group-order-scheduler';
+import { paymentProvider } from './services/payment/payment.provider';
 
 validateEmailConfig();
 emailWorker.start(10000);
 emailScheduler.start(15 * 60 * 1000);
 groupOrderScheduler.start(5000);
+// Recover any wallet refunds interrupted mid-flight before a restart
+paymentProvider.recoverPendingRefunds().catch((err) => {
+  console.error('[payment-recovery] Failed to recover pending refunds on startup:', err);
+});
 
 server.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
