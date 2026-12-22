@@ -9,6 +9,7 @@ import {
   getMenuItemsByCategory,
   getExploreMenuItems,
   getExploreCategories,
+  getPublicFeatureFlags,
 } from "../controllers/explore.controller";
 
 const router: Router = Router();
@@ -17,6 +18,7 @@ router.get("/top-categories", getTopCategories);
 router.get("/trending-items", getTrendingItems);
 router.get("/popular-restaurants", getPopularRestaurants);
 router.get("/categories", getExploreCategories);
+router.get("/feature-flags", getPublicFeatureFlags);
 router.get("/menu-items", getExploreMenuItems);
 router.get("/menu-items/:category", getMenuItemsByCategory);
 

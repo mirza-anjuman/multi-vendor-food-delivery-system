@@ -290,10 +290,15 @@ const OrdersPage: React.FC = () => {
                             {order.groupCartId && (
                               <StatusBadge status="group_order" size="sm" />
                             )}
+                            {order.isScheduled && order.scheduledFor && (
+                              <StatusBadge status="scheduled" size="sm" />
+                            )}
                           </div>
                           <p className="text-xs text-gray-500 flex items-center gap-1">
                             <Clock className="h-3 w-3" />
-                            {formatDateTime(order.createdAt)}
+                            {order.isScheduled && order.scheduledFor
+                              ? `Scheduled for ${formatDateTime(order.scheduledFor)}`
+                              : formatDateTime(order.createdAt)}
                           </p>
                         </div>
                       </div>

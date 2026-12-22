@@ -23,7 +23,11 @@ import Order, { OrderStatus, PaymentStatus } from "../models/Order";
 import GroupCart from "../models/GroupCart";
 import GroupPaymentShare from "../models/GroupPaymentShare";
 import { computeParticipantBreakdowns, fromPaisa, toPaisa } from "../services/group-order/group-pricing.service";
-import { refundCancelledOrder } from "../services/payment/order-refund.service";
+import {
+  processPendingRefundForOrder,
+  refundCancelledOrder,
+} from "../services/payment/order-refund.service";
+import { validateScheduledOrderPlan } from "../services/order/scheduled-order.service";
 import { getCustomerNutritionSummary } from "../services/nutrition/nutrition.service";
 import VendorProfile from "../models/VendorProfile";
 import { getIO } from "../socket";
@@ -347,6 +351,31 @@ export const createOrder = async (
     const tax = Math.round(subtotal * TAX_RATE * 100) / 100;
     const total = Math.max(0, subtotal + tax + deliveryFeeCharged - discount + tipAmount);
 
+    let scheduledSlot: { scheduledFor: Date; scheduledReleaseAt: Date } | null = null;
+    if (scheduledFor) {
+      const restDoc = await Restaurant.findById(restaurantObjectId)
+        .select("name isActive approvalStatus isTemporarilyClosed averagePreparationTime operatingHours reservationSettings.closedDates")
+        .lean();
+      if (!restDoc) throw new NotFoundError("Restaurant not found");
+      const plan = await validateScheduledOrderPlan({
+        scheduledForInput: scheduledFor,
+        restaurants: [
+          {
+            restaurant: restDoc,
+            prepMinutes: restDoc.averagePreparationTime || 20,
+            deliveryDurationMin: quote.durationMin || 25,
+          },
+        ],
+      });
+      const slot = plan.get(restaurantObjectId.toString());
+      if (slot) {
+        scheduledSlot = {
+          scheduledFor: slot.scheduledFor,
+          scheduledReleaseAt: slot.scheduledReleaseAt,
+        };
+      }
+    }
+
     const order = await Order.create({
       orderNumber: generateOrderNumber(),
       customerId: authReq.user._id,
@@ -387,8 +416,13 @@ export const createOrder = async (
       total,
       couponCode: couponCode?.toUpperCase(),
       specialInstructions,
-      estimatedDeliveryTime: new Date(Date.now() + 45 * 60 * 1000),
-      scheduledFor: scheduledFor ? new Date(scheduledFor) : undefined,
+      estimatedDeliveryTime: scheduledSlot
+        ? scheduledSlot.scheduledFor
+        : new Date(Date.now() + 45 * 60 * 1000),
+      scheduledFor: scheduledSlot ? scheduledSlot.scheduledFor : undefined,
+      isScheduled: Boolean(scheduledSlot),
+      scheduledReleaseAt: scheduledSlot ? scheduledSlot.scheduledReleaseAt : undefined,
+      scheduledReleaseStatus: scheduledSlot ? "awaiting_release" : undefined,
       statusHistory: [{ status: OrderStatus.PENDING, timestamp: new Date(), actorId: authReq.user._id, actorRole: authReq.user.role }],
     });
 
@@ -443,39 +477,39 @@ export const createOrder = async (
       data: { orderId: order._id },
     });
 
-    // Emit real-time newOrder event to the vendor who owns the restaurant
-    try {
-      const vendorProfile = await VendorProfile.findOne({
-        restaurantIds: restaurantObjectId,
-      });
-      if (vendorProfile) {
-        getIO()
-          .to(`vendor:${vendorProfile.userId.toString()}`)
-          .emit("newOrder", {
-            _id: order._id.toString(),
-            orderNumber: order.orderNumber,
-            customerName: `${authReq.user.firstName} ${authReq.user.lastName}`,
-            total: order.total,
-            items: order.items.map((i) => ({
-              name: i.name,
-              quantity: i.quantity,
-            })),
-            status: order.status,
-            createdAt: order.createdAt,
-          });
-
-        // Persistent notification for the vendor so the order shows in their
-        // notification center (the socket event above is for the live UI only).
-        await createNotification({
-          userId: vendorProfile.userId,
-          type: NotificationType.ORDER_UPDATE,
-          title: "New Order Received",
-          message: `Order ${order.orderNumber} · ${order.items.length} item(s) · ৳${order.total.toLocaleString("en-BD")}`,
-          data: { orderId: order._id },
+    // Emit real-time newOrder event to the vendor (deferred until scheduledReleaseAt for scheduled orders)
+    if (!order.isScheduled) {
+      try {
+        const vendorProfile = await VendorProfile.findOne({
+          restaurantIds: restaurantObjectId,
         });
+        if (vendorProfile) {
+          getIO()
+            .to(`vendor:${vendorProfile.userId.toString()}`)
+            .emit("newOrder", {
+              _id: order._id.toString(),
+              orderNumber: order.orderNumber,
+              customerName: `${authReq.user.firstName} ${authReq.user.lastName}`,
+              total: order.total,
+              items: order.items.map((i) => ({
+                name: i.name,
+                quantity: i.quantity,
+              })),
+              status: order.status,
+              createdAt: order.createdAt,
+            });
+
+          await createNotification({
+            userId: vendorProfile.userId,
+            type: NotificationType.ORDER_UPDATE,
+            title: "New Order Received",
+            message: `Order ${order.orderNumber} · ${order.items.length} item(s) · ৳${order.total.toLocaleString("en-BD")}`,
+            data: { orderId: order._id },
+          });
+        }
+      } catch {
+        // Non-blocking – socket emission failure must not affect the HTTP response
       }
-    } catch {
-      // Non-blocking – socket emission failure must not affect the HTTP response
     }
 
     // Trigger transactional email pipeline
@@ -746,6 +780,35 @@ export const createOrderFromCart = async (
           : undefined,
     });
 
+    // Validate scheduled delivery across ALL restaurants in the cart before creating any sub-order
+    let scheduledPlan: Awaited<ReturnType<typeof validateScheduledOrderPlan>> | null = null;
+    if (scheduledFor) {
+      const restDocs = await Restaurant.find({
+        _id: { $in: groupData.map((g) => g.restaurantId) },
+      })
+        .select("name isActive approvalStatus isTemporarilyClosed averagePreparationTime operatingHours reservationSettings.closedDates")
+        .lean();
+      const restById = new Map(restDocs.map((r) => [r._id.toString(), r]));
+      const scheduleInputs = groupData.map((g, idx) => {
+        const restDoc = restById.get(g.restaurantId.toString());
+        if (!restDoc) {
+          throw new NotFoundError(`Restaurant "${g.restaurantName}" not found`);
+        }
+        const quote =
+          quoteResult.quotes.find((q) => q.restaurantId === g.restaurantId.toString()) ||
+          quoteResult.quotes[idx];
+        return {
+          restaurant: restDoc,
+          prepMinutes: restDoc.averagePreparationTime || 20,
+          deliveryDurationMin: quote?.durationMin || 25,
+        };
+      });
+      scheduledPlan = await validateScheduledOrderPlan({
+        scheduledForInput: scheduledFor,
+        restaurants: scheduleInputs,
+      });
+    }
+
     // Generate a common group order ID so sub-orders are linked
     const groupOrderId = new Types.ObjectId();
     const createdOrders: Array<any> = [];
@@ -771,6 +834,7 @@ export const createOrderFromCart = async (
         0,
         g.subtotal + g.tax + quote.feeCharged - discount + subOrderTip,
       );
+      const subSlot = scheduledPlan?.get(g.restaurantId.toString());
 
       const order = await Order.create({
         orderNumber: generateOrderNumber(),
@@ -813,8 +877,13 @@ export const createOrderFromCart = async (
         total: subOrderTotal,
         couponCode: couponCode?.toUpperCase(),
         specialInstructions,
-        estimatedDeliveryTime: new Date(Date.now() + 45 * 60 * 1000),
-        scheduledFor: scheduledFor ? new Date(scheduledFor) : undefined,
+        estimatedDeliveryTime: subSlot
+          ? subSlot.scheduledFor
+          : new Date(Date.now() + 45 * 60 * 1000),
+        scheduledFor: subSlot ? subSlot.scheduledFor : undefined,
+        isScheduled: Boolean(subSlot),
+        scheduledReleaseAt: subSlot ? subSlot.scheduledReleaseAt : undefined,
+        scheduledReleaseStatus: subSlot ? "awaiting_release" : undefined,
         statusHistory: [
           {
             status: OrderStatus.PENDING,
@@ -883,8 +952,9 @@ export const createOrderFromCart = async (
       data: { orderId: firstOrder._id, groupOrderId },
     });
 
-    // Emit real-time newOrder events to each vendor
+    // Emit real-time newOrder events to each vendor (deferred until scheduledReleaseAt for scheduled orders)
     for (const order of createdOrders) {
+      if (order.isScheduled) continue;
       try {
         const VendorProfile = (await import("../models/VendorProfile")).default;
         const vendorProfile = await VendorProfile.findOne({
@@ -1210,6 +1280,27 @@ export const cancelOrder = async (
     const cancelReason = reason || "Cancelled by customer";
 
     const cancellableStatuses = [OrderStatus.PENDING, OrderStatus.CONFIRMED];
+    const existingPre = await Order.findOne({
+      _id: orderId,
+      customerId: authReq.user._id,
+    }).select("status paymentStatus isScheduled scheduledReleaseStatus");
+    if (!existingPre) throw new NotFoundError("Order not found");
+    if (!cancellableStatuses.includes(existingPre.status)) {
+      throw new ValidationError("Order cannot be cancelled at this stage");
+    }
+
+    const needsRefund = existingPre.paymentStatus === PaymentStatus.PAID;
+    const cancelSet: Record<string, unknown> = {
+      status: OrderStatus.CANCELLED,
+      cancelReason,
+      ...(existingPre.isScheduled && existingPre.scheduledReleaseStatus === "awaiting_release"
+        ? { scheduledReleaseStatus: "cancelled_before_release" }
+        : {}),
+      ...(needsRefund
+        ? { refundPending: true, refundPendingReason: cancelReason }
+        : {}),
+    };
+
     const order = await Order.findOneAndUpdate(
       {
         _id: orderId,
@@ -1217,10 +1308,7 @@ export const cancelOrder = async (
         status: { $in: cancellableStatuses },
       },
       {
-        $set: {
-          status: OrderStatus.CANCELLED,
-          cancelReason,
-        },
+        $set: cancelSet,
         $push: {
           statusHistory: {
             status: OrderStatus.CANCELLED,
@@ -1235,16 +1323,16 @@ export const cancelOrder = async (
     );
 
     if (!order) {
-      const existing = await Order.findOne({
-        _id: orderId,
-        customerId: authReq.user._id,
-      }).select("status");
-      if (!existing) throw new NotFoundError("Order not found");
       throw new ValidationError("Order cannot be cancelled at this stage");
     }
 
-    // Refund paid order (single, multi-vendor, or group order) exactly once
-    const refundRes = await refundCancelledOrder(order, cancelReason);
+    // Refund paid order (persists refundPending for worker retry on transient failure, never double-refunds)
+    const refundRes = needsRefund
+      ? await processPendingRefundForOrder(order._id, cancelReason)
+      : await refundCancelledOrder(order, cancelReason);
+    if (refundRes.refunded) {
+      order.paymentStatus = PaymentStatus.REFUNDED;
+    }
 
     const recipientIds = order.participantIds?.length
       ? order.participantIds

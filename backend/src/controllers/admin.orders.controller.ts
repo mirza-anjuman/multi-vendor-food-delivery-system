@@ -8,7 +8,10 @@ import DriverProfile from '../models/DriverProfile';
 import Order, { OrderStatus, PaymentStatus } from '../models/Order';
 import GroupPaymentShare from '../models/GroupPaymentShare';
 import { refundPlacedGroupOrder } from '../services/group-order/group-cart.service';
-import { refundCancelledOrder, refundSingleTransactionOnce } from '../services/payment/order-refund.service';
+import {
+  processPendingRefundForOrder,
+  refundSingleTransactionOnce,
+} from '../services/payment/order-refund.service';
 import { fromPaisa } from '../services/group-order/group-pricing.service';
 import User from '../models/User';
 import { getIO } from '../socket';
@@ -264,7 +267,9 @@ export const cancelOrder = async (
     const { reason } = req.body as { reason: string };
     if (!reason) throw new ValidationError('Cancellation reason is required');
 
-    const existing = await Order.findById(req.params.id).select('status');
+    const existing = await Order.findById(req.params.id).select(
+      'status paymentStatus isScheduled scheduledReleaseStatus',
+    );
     if (!existing) throw new NotFoundError('Order not found');
 
     if (existing.status === OrderStatus.CANCELLED) {
@@ -276,6 +281,7 @@ export const cancelOrder = async (
 
     const oldStatus = existing.status;
     const cancelReason = `Admin: ${reason}`;
+    const needsRefund = existing.paymentStatus === PaymentStatus.PAID;
     const order = await Order.findOneAndUpdate(
       {
         _id: req.params.id,
@@ -285,6 +291,12 @@ export const cancelOrder = async (
         $set: {
           status: OrderStatus.CANCELLED,
           cancelReason,
+          ...(existing.isScheduled && existing.scheduledReleaseStatus === 'awaiting_release'
+            ? { scheduledReleaseStatus: 'cancelled_before_release' }
+            : {}),
+          ...(needsRefund
+            ? { refundPending: true, refundPendingReason: cancelReason }
+            : {}),
         },
         $push: {
           statusHistory: {
@@ -303,11 +315,16 @@ export const cancelOrder = async (
       throw new ValidationError('Order is already cancelled or delivered');
     }
 
-    const refundRes = await refundCancelledOrder(order, cancelReason);
-    if (refundRes.refunded && refundRes.refundedAmount > 0) {
-      domainEvents
-        .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
-        .catch(() => {});
+    if (needsRefund) {
+      const refundRes = await processPendingRefundForOrder(order._id, cancelReason);
+      if (refundRes.refunded) {
+        order.paymentStatus = PaymentStatus.REFUNDED;
+      }
+      if (refundRes.refunded && refundRes.refundedAmount > 0) {
+        domainEvents
+          .onOrderRefundIssued(order, refundRes.refundedAmount, cancelReason)
+          .catch(() => {});
+      }
     }
 
     await createAuditLog({

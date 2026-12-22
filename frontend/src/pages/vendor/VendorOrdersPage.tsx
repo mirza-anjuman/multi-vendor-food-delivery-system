@@ -169,6 +169,14 @@ const OrderCard: React.FC<{
             {order.groupCartId && (
               <StatusBadge status="group_order" size="sm" />
             )}
+            {order.isScheduled && order.scheduledFor && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 border border-blue-200">
+                <Clock className="h-3 w-3" />
+                {order.scheduledReleaseStatus === "awaiting_release"
+                  ? "Scheduled (Awaiting Release)"
+                  : "Scheduled"}
+              </span>
+            )}
             {LIVE_STATUSES.includes(order.status) && (
               <ElapsedTimer createdAt={order.createdAt} />
             )}
@@ -180,7 +188,12 @@ const OrderCard: React.FC<{
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {action && (
+          {action &&
+            !(
+              order.isScheduled &&
+              order.scheduledReleaseStatus === "awaiting_release" &&
+              (action.status === "preparing" || action.status === "ready")
+            ) && (
             <Button
               size="sm"
               variant="brand"

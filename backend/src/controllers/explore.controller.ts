@@ -12,6 +12,7 @@ import {
   searchExploreMenuItems,
 } from "../services/explore.service";
 import { exploreMenuItemsQuerySchema } from "../validations/explore.validation";
+import PlatformSettings from "../models/PlatformSettings";
 
 const resolveLimit = (value: unknown, fallback: number) => {
   const parsed = Number(value);
@@ -149,6 +150,24 @@ export const getExploreCategories = async (
   try {
     const categories = await fetchExploreCategories();
     successResponse(res, { categories });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /api/explore/feature-flags */
+export const getPublicFeatureFlags = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const settings = await PlatformSettings.findOne()
+      .select("featureFlags.scheduledOrders")
+      .lean();
+    successResponse(res, {
+      scheduledOrders: Boolean(settings?.featureFlags?.scheduledOrders),
+    });
   } catch (error) {
     next(error);
   }

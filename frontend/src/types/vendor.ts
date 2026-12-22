@@ -258,6 +258,10 @@ export interface VendorOrder {
   total: number;
   couponCode?: string;
   specialInstructions?: string;
+  scheduledFor?: string;
+  isScheduled?: boolean;
+  scheduledReleaseAt?: string;
+  scheduledReleaseStatus?: 'awaiting_release' | 'released' | 'cancelled_before_release';
   cancelReason?: string;
   createdAt: string;
   updatedAt: string;

@@ -67,6 +67,7 @@ export interface CreateOrderFromCartPayload {
   couponCode?: string;
   specialInstructions?: string;
   tipAmount?: number;
+  scheduledFor?: string;
   quoteSignature?: string;
   expectedChargedFee?: number;
 }

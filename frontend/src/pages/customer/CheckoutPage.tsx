@@ -16,6 +16,7 @@ import { useBlockingLoader } from '@/contexts/LoadingContext';
 import { extractApiError, getErrorMessage, getFieldErrors } from '@/lib/formErrors';
 import { toast } from '@/lib/toast';
 import orderService from '@/services/orderService';
+import exploreService from '@/services/exploreService';
 import type { PaymentMethod, UserAddress } from '@/services/userService';
 import userService from '@/services/userService';
 import deliveryService, {
@@ -111,6 +112,10 @@ const CheckoutPage: React.FC = () => {
   const [selectedPayment, setSelectedPayment] = useState<string | null>(null);
   const [activePaymentMethod, setActivePaymentMethod] = useState<SupportedPaymentMethod>('bkash');
   const [tipAmount, setTipAmount] = useState<number>(0);
+  const [scheduledOrdersEnabled, setScheduledOrdersEnabled] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<'now' | 'scheduled'>('now');
+  const [scheduledDate, setScheduledDate] = useState<string>('');
+  const [scheduledTime, setScheduledTime] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [placing, setPlacing] = useState(false);
   const [addressDialogOpen, setAddressDialogOpen] = useState(false);
@@ -119,6 +124,30 @@ const CheckoutPage: React.FC = () => {
   const [advanceError, setAdvanceError] = useState<string | null>(null);
   // Server error(s) from the place-order call, surfaced inline on the review step.
   const [orderError, setOrderError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    exploreService
+      .getFeatureFlags()
+      .then((res) => {
+        if (active && res.success && res.data) {
+          setScheduledOrdersEnabled(Boolean(res.data.scheduledOrders));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Build ISO-8601 timestamp with Asia/Dhaka (+06:00) offset when scheduling
+  const scheduledForIso = useMemo(() => {
+    if (!scheduledOrdersEnabled || deliveryMode !== 'scheduled') return undefined;
+    if (!scheduledDate || !scheduledTime) return undefined;
+    const dt = new Date(`${scheduledDate}T${scheduledTime}:00+06:00`);
+    if (Number.isNaN(dt.getTime())) return undefined;
+    return dt.toISOString();
+  }, [scheduledOrdersEnabled, deliveryMode, scheduledDate, scheduledTime]);
   const [orderFieldErrors, setOrderFieldErrors] = useState<string[]>([]);
 
   // Detailed payment form state
@@ -514,6 +543,7 @@ const CheckoutPage: React.FC = () => {
             paymentMethod: paymentMethodValue,
             couponCode: promoCode || undefined,
             tipAmount: tipAmount > 0 ? tipAmount : undefined,
+            scheduledFor: scheduledForIso,
             quoteSignature: deliveryQuote?.quoteId,
             expectedChargedFee: deliveryQuote?.totals.deliveryFeeCharged,
           }),
@@ -612,6 +642,7 @@ const CheckoutPage: React.FC = () => {
     walletData,
     promoCode,
     tipAmount,
+    scheduledForIso,
     clearCart,
     navigate,
     runBlocking,
@@ -889,6 +920,84 @@ const CheckoutPage: React.FC = () => {
                     </DialogFooter>
                   </DialogContent>
                 </Dialog>
+
+                {/* Scheduled Delivery Timing (Asia/Dhaka) */}
+                {scheduledOrdersEnabled && (
+                  <Card className="p-4 mt-4 border-gray-200">
+                    <div className="flex items-center gap-2 mb-3">
+                      <Clock className="h-4 w-4 text-orange-500" />
+                      <h3 className="text-sm font-semibold text-gray-900">
+                        Delivery Timing (Asia/Dhaka · BST)
+                      </h3>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 mb-3">
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryMode('now')}
+                        className={`px-3 py-2.5 rounded-lg border text-xs font-semibold transition-all ${
+                          deliveryMode === 'now'
+                            ? 'border-orange-500 bg-orange-50 text-orange-700'
+                            : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                        }`}
+                      >
+                        Deliver Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeliveryMode('scheduled');
+                          if (!scheduledDate) {
+                            const dhaka = new Date(Date.now() + 6 * 60 * 60 * 1000 + 60 * 60 * 1000);
+                            setScheduledDate(dhaka.toISOString().slice(0, 10));
+                            setScheduledTime(
+                              `${String(dhaka.getUTCHours()).padStart(2, '0')}:${String(
+                                Math.ceil(dhaka.getUTCMinutes() / 15) * 15 % 60,
+                              ).padStart(2, '0')}`,
+                            );
+                          }
+                        }}
+                        className={`px-3 py-2.5 rounded-lg border text-xs font-semibold transition-all ${
+                          deliveryMode === 'scheduled'
+                            ? 'border-orange-500 bg-orange-50 text-orange-700'
+                            : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                        }`}
+                      >
+                        Schedule for Later
+                      </button>
+                    </div>
+                    {deliveryMode === 'scheduled' && (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="text-xs font-medium text-gray-700 block mb-1">
+                              Delivery Date (BST)
+                            </label>
+                            <Input
+                              type="date"
+                              value={scheduledDate}
+                              min={new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10)}
+                              max={new Date(Date.now() + (7 * 24 + 6) * 60 * 60 * 1000).toISOString().slice(0, 10)}
+                              onChange={(e) => setScheduledDate(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="text-xs font-medium text-gray-700 block mb-1">
+                              Delivery Time (BST, 24h)
+                            </label>
+                            <Input
+                              type="time"
+                              value={scheduledTime}
+                              onChange={(e) => setScheduledTime(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-gray-500">
+                          Must be at least 45 minutes (or prep + delivery time) in advance, up to 7 days ahead. Every restaurant in your order must be open when preparation begins and at delivery time.
+                        </p>
+                      </div>
+                    )}
+                  </Card>
+                )}
               </motion.div>
             )}
 
@@ -1415,6 +1524,16 @@ const CheckoutPage: React.FC = () => {
                         optimal temperature.
                       </span>
                     </label>
+                  </div>
+                )}
+
+                {scheduledForIso && (
+                  <div className="flex items-start gap-2 p-3 rounded-lg bg-blue-50 border border-blue-200">
+                    <Clock className="h-4 w-4 text-blue-600 mt-0.5 flex-shrink-0" />
+                    <p className="text-sm text-blue-900">
+                      <strong>Scheduled Delivery:</strong> {scheduledDate} at{' '}
+                      {scheduledTime} (Asia/Dhaka). Your order will be sent to the kitchen automatically ahead of delivery time.
+                    </p>
                   </div>
                 )}
 

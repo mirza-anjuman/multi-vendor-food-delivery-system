@@ -43,6 +43,7 @@ export const createOrderSchema = z.object({
     .transform((v) => v.toUpperCase())
     .optional(),
   specialInstructions: z.string().trim().max(500).optional(),
+  scheduledFor: z.string().datetime().optional(),
 });
 
 export const createOrderFromCartSchema = z.object({
