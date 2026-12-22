@@ -24,6 +24,7 @@ import PaymentTransaction from "../src/models/PaymentTransaction";
 import Restaurant from "../src/models/Restaurant";
 import User from "../src/models/User";
 import { paymentProvider } from "../src/services/payment/payment.provider";
+import { smsSimulatorService } from "../src/services/sms-simulator/sms-simulator.service";
 import {
   ActorUser,
   addItemToGroupCart,
@@ -101,6 +102,13 @@ async function makeCustomer(email: string, firstName: string, lastName: string, 
 }
 
 /** Helper to complete a mock bKash share payment end-to-end (initiate -> OTP -> process -> group hook). */
+function getSimulatedOtpOrFail(sessionId: string, phone: string): string {
+  const msgs = smsSimulatorService.getMessagesForPhone(phone);
+  const match = msgs.find((m) => m.sessionId === sessionId);
+  assert.ok(match?.otp, `Expected 6-digit OTP in in-memory SMS simulator for session ${sessionId}`);
+  return match.otp;
+}
+
 async function payShareFully(
   inviteCode: string,
   shareId: string,
@@ -115,11 +123,13 @@ async function payShareFully(
     walletDetails: { walletNumber, pin: "1234" },
   });
   const dbSession = await PaymentSession.findOne({ sessionId: sess.sessionId });
-  assert.ok(dbSession?.otp, "Expected 6-digit OTP to be generated on session");
-  await paymentProvider.verifyOtp(sess.sessionId, dbSession.otp);
+  assert.ok(dbSession?.otpHash, "Expected hashed OTP to be persisted on session");
+  assert.equal((dbSession as any).otp, undefined, "Plaintext OTP must never be stored in MongoDB");
+  const otp = getSimulatedOtpOrFail(sess.sessionId, walletNumber);
+  await paymentProvider.verifyOtp(sess.sessionId, otp);
   const exec = await paymentProvider.processPayment({
     sessionId: sess.sessionId,
-    otp: dbSession.otp,
+    otp,
   });
   const hook = await handleGroupSharePaymentSucceeded({
     groupCartId: dbSession.groupCartId!,
@@ -133,6 +143,8 @@ async function payShareFully(
 }
 
 before(async () => {
+  process.env.SMS_SIMULATOR_ENABLED = "true";
+  process.env.SMS_SIMULATOR_ACCESS_CODE = "test-group-order-sim-code";
   assertLocalTestDb(TEST_MONGO_URI);
   process.env.GROUP_MIN_DEADLINE_SECONDS = "1";
   process.env.GROUP_PAYMENT_WINDOW_SECONDS = "60";
@@ -625,14 +637,15 @@ test("Race 5 & Late OTP: Last payment racing expiry / succeeding after cancel is
     walletDetails: { walletNumber: "01712345678" },
   });
   const dbSess = await PaymentSession.findOne({ sessionId: g1Sess.sessionId });
-  assert.ok(dbSess?.otp);
+  assert.ok(dbSess?.otpHash);
+  const g1Otp = getSimulatedOtpOrFail(g1Sess.sessionId, "01712345678");
 
   // Host cancels group BEFORE Guest1 submits OTP -> Host's paid share is refunded
   await cancelGroupCart(group.inviteCode, host, "Changed our minds");
 
   // Guest1 submits OTP AFTER cancel -> payment provider processes, then group hook AUTOMATICALLY REFUNDS it!
-  await paymentProvider.verifyOtp(g1Sess.sessionId, dbSess.otp);
-  const exec = await paymentProvider.processPayment({ sessionId: g1Sess.sessionId, otp: dbSess.otp });
+  await paymentProvider.verifyOtp(g1Sess.sessionId, g1Otp);
+  const exec = await paymentProvider.processPayment({ sessionId: g1Sess.sessionId, otp: g1Otp });
   const hook = await handleGroupSharePaymentSucceeded({
     groupCartId: dbSess.groupCartId!,
     groupShareId: dbSess.groupShareId!,
@@ -684,8 +697,10 @@ test("Crash 1 (Bidirectional Release): Crash AFTER all shares marked PAID, BEFOR
       walletDetails: { walletNumber: "01712345678" },
     });
     const dbSess = (await PaymentSession.findOne({ sessionId: sess.sessionId }))!;
-    await paymentProvider.verifyOtp(sess.sessionId, dbSess.otp!);
-    const exec = await paymentProvider.processPayment({ sessionId: sess.sessionId, otp: dbSess.otp! });
+    assert.ok(dbSess.otpHash);
+    const otp = getSimulatedOtpOrFail(sess.sessionId, "01712345678");
+    await paymentProvider.verifyOtp(sess.sessionId, otp);
+    const exec = await paymentProvider.processPayment({ sessionId: sess.sessionId, otp });
     await GroupPaymentShare.updateOne(
       { _id: s._id },
       {
@@ -855,8 +870,10 @@ test("Crash 4 (Orphaned Late PaymentTransaction): Crash after PaymentTransaction
     walletDetails: { walletNumber: "01712345678" },
   });
   const dbSess = (await PaymentSession.findOne({ sessionId: sess.sessionId }))!;
-  await paymentProvider.verifyOtp(sess.sessionId, dbSess.otp!);
-  await paymentProvider.processPayment({ sessionId: sess.sessionId, otp: dbSess.otp! });
+  assert.ok(dbSess.otpHash);
+  const otp = getSimulatedOtpOrFail(sess.sessionId, "01712345678");
+  await paymentProvider.verifyOtp(sess.sessionId, otp);
+  await paymentProvider.processPayment({ sessionId: sess.sessionId, otp });
 
   // Group gets cancelled while share was still PROCESSING (no transactionId written to share!)
   await GroupCart.updateOne(
@@ -1082,10 +1099,12 @@ test("Concurrent stress (15x): final share payment racing expiry sweep always en
       walletDetails: { walletNumber: "01712345678" },
     });
     const dbSess = (await PaymentSession.findOne({ sessionId: guestSess.sessionId }))!;
-    await paymentProvider.verifyOtp(guestSess.sessionId, dbSess.otp!);
+    assert.ok(dbSess.otpHash);
+    const guestOtp = getSimulatedOtpOrFail(guestSess.sessionId, "01712345678");
+    await paymentProvider.verifyOtp(guestSess.sessionId, guestOtp);
     const exec = await paymentProvider.processPayment({
       sessionId: guestSess.sessionId,
-      otp: dbSess.otp!,
+      otp: guestOtp,
     });
 
     // Alternate boundary timing across iterations (slightly past, exact, or right at deadline)

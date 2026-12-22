@@ -8,6 +8,12 @@
 import { Server as HTTPServer } from 'http';
 import { Socket, Server as SocketServer } from 'socket.io';
 import { verifyAccessToken } from './utils/jwt.util';
+import {
+  isSmsSimulatorEnabled,
+  normalizeSimulatorPhone,
+  smsSimulatorService,
+  verifySmsSimulatorAccessCode,
+} from './services/sms-simulator/sms-simulator.service';
 
 // ── Module-level singleton ────────────────────────────────────
 let io: SocketServer | null = null;
@@ -68,7 +74,7 @@ function parseCookieHeader(cookieHeader: string): Record<string, string> {
  * Call once at startup, before the server starts listening.
  */
 export const initSocket = (server: HTTPServer): SocketServer => {
-  const allowedOrigins = (
+  const baseOrigins = (
     process.env.CORS_ALLOWED_ORIGINS ||
     process.env.FRONTEND_URL ||
     'http://localhost:5173'
@@ -76,6 +82,9 @@ export const initSocket = (server: HTTPServer): SocketServer => {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+
+  const smsSimulatorUrl = (process.env.SMS_SIMULATOR_URL || 'http://localhost:5175').trim();
+  const allowedOrigins = Array.from(new Set([...baseOrigins, ...(smsSimulatorUrl ? [smsSimulatorUrl] : [])]));
 
   io = new SocketServer(server, {
     cors: {
@@ -279,6 +288,59 @@ export const initSocket = (server: HTTPServer): SocketServer => {
         }
       });
     }
+  });
+
+  // ── Dedicated SMS Simulator Namespace (/sms-simulator) ────────
+  // Isolated from main app JWT socket auth and gated by SMS_SIMULATOR_ACCESS_CODE.
+  const smsNs = io.of('/sms-simulator');
+  smsNs.use((socket: Socket, next) => {
+    if (!isSmsSimulatorEnabled()) {
+      return next(new Error('SMS simulator is disabled'));
+    }
+    const accessCode =
+      (socket.handshake.auth?.accessCode as string | undefined) ||
+      (socket.handshake.query?.accessCode as string | undefined);
+    if (!verifySmsSimulatorAccessCode(accessCode)) {
+      return next(new Error('Invalid SMS simulator access code'));
+    }
+    return next();
+  });
+
+  smsNs.on('connection', (socket: Socket) => {
+    let subscribedRoom: string | null = null;
+
+    socket.on('subscribe', (payload: { phone?: string } | string) => {
+      const rawPhone = typeof payload === 'string' ? payload : payload?.phone;
+      const canonical = normalizeSimulatorPhone(rawPhone);
+      if (!canonical) {
+        socket.emit('sms:error', {
+          message: 'Please enter a valid Bangladesh mobile number',
+        });
+        return;
+      }
+
+      if (subscribedRoom && subscribedRoom !== `phone:${canonical}`) {
+        void socket.leave(subscribedRoom);
+      }
+      subscribedRoom = `phone:${canonical}`;
+      void socket.join(subscribedRoom);
+
+      socket.emit('sms:subscribed', {
+        phoneNumber: canonical,
+        messages: smsSimulatorService.getMessagesForPhone(canonical),
+      });
+    });
+
+    socket.on('unsubscribe', () => {
+      if (subscribedRoom) {
+        void socket.leave(subscribedRoom);
+        subscribedRoom = null;
+      }
+    });
+  });
+
+  smsSimulatorService.registerEmitter((canonicalPhone, message) => {
+    smsNs.to(`phone:${canonicalPhone}`).emit('sms:new', message);
   });
 
   return io;

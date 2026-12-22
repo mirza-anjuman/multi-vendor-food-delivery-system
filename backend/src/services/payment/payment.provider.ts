@@ -15,6 +15,12 @@ import PaymentTransaction from '../../models/PaymentTransaction';
 import CustomerProfile from '../../models/CustomerProfile';
 import WalletTransaction from '../../models/WalletTransaction';
 import Order, { PaymentStatus } from '../../models/Order';
+import User from '../../models/User';
+import Reservation from '../../models/Reservation';
+import {
+  normalizeSimulatorPhone,
+  smsSimulatorService,
+} from '../sms-simulator/sms-simulator.service';
 import { ValidationError, NotFoundError } from '../../utils/errors';
 
 export interface CardDetailsInput {
@@ -57,6 +63,7 @@ export interface PaymentSessionResult {
   resendCooldownSeconds?: number;
   transactionId?: string;
   maskedDetails?: Record<string, string>;
+  simulatorHint?: string;
 }
 
 export interface OtpVerifyResult {
@@ -135,14 +142,71 @@ export function normalizeBdWalletPhone(phone: string): string {
   return cleaned;
 }
 
+const PAYMENT_OTP_TTL_MS = 3 * 60 * 1000;
+
+function getPaymentOtpHmacSecret(): string {
+  return (
+    process.env.PAYMENT_OTP_HMAC_SECRET ||
+    process.env.JWT_ACCESS_SECRET ||
+    'foodrush-dev-payment-otp-hmac-secret'
+  );
+}
+
+export function hashPaymentOtp(sessionId: string, otp: string): string {
+  return crypto
+    .createHmac('sha256', getPaymentOtpHmacSecret())
+    .update(`${sessionId}:${otp.trim()}`)
+    .digest('hex');
+}
+
+export function verifyPaymentOtpHash(
+  sessionId: string,
+  candidateOtp: string,
+  expectedHash: string,
+): boolean {
+  const candidateHash = hashPaymentOtp(sessionId, candidateOtp);
+  const a = Buffer.from(candidateHash, 'utf8');
+  const b = Buffer.from(expectedHash, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getSmsSenderLabel(method: string): string {
+  switch (method.toLowerCase()) {
+    case 'bkash':
+      return 'bKash';
+    case 'nagad':
+      return 'Nagad';
+    case 'rocket':
+      return 'Rocket';
+    case 'upay':
+      return 'Upay';
+    case 'card':
+      return 'FoodRush 3DS';
+    default:
+      return 'FoodRush Pay';
+  }
+}
+
+function formatSimulatedOtpSmsText(
+  method: string,
+  otp: string,
+  amount: number,
+  currency: string,
+): string {
+  const symbol = currency === 'BDT' ? '৳' : `${currency} `;
+  const sender = getSmsSenderLabel(method);
+  return `${sender} verification code: ${otp} for FoodRush payment of ${symbol}${amount.toFixed(2)}. Valid for 3 minutes. Do not share this code.`;
+}
+
 // ── Local Payment Provider Implementation ───────────────────────
 
 export class LocalPaymentProvider implements IPaymentProvider {
   /**
-   * Generates a 6-digit numeric OTP.
+   * Generates a cryptographically strong 6-digit numeric OTP.
    */
   private generateOtp(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return crypto.randomInt(100000, 1000000).toString();
   }
 
   /**
@@ -217,6 +281,21 @@ export class LocalPaymentProvider implements IPaymentProvider {
     let walletNumber = '';
     let cardHolder = '';
     let expiry = '';
+    let simulatorPhone: string | undefined;
+    let simulatorHint: string | undefined;
+
+    const resolveAccountPhone = async (): Promise<string | null> => {
+      const user = await User.findById(userId).select('phoneNumber').lean();
+      const canonical = normalizeSimulatorPhone(user?.phoneNumber);
+      if (canonical) return canonical;
+      if (reservationId) {
+        const reservation = await Reservation.findById(reservationId)
+          .select('guestInfo.phone')
+          .lean();
+        return normalizeSimulatorPhone(reservation?.guestInfo?.phone);
+      }
+      return null;
+    };
 
     if (savedPaymentMethodId) {
       const profile = await CustomerProfile.findOne({ userId });
@@ -231,7 +310,31 @@ export class LocalPaymentProvider implements IPaymentProvider {
       if (savedPm.expiryMonth && savedPm.expiryYear) {
         expiry = `${String(savedPm.expiryMonth).padStart(2, '0')}/${String(savedPm.expiryYear).slice(-2)}`;
       }
-      walletNumber = savedPm.type === 'wallet' ? `017****${savedPm.last4}` : '';
+      if (savedPm.type === 'wallet') {
+        walletNumber = savedPm.walletNumber
+          ? normalizeBdWalletPhone(savedPm.walletNumber)
+          : `017****${savedPm.last4}`;
+
+        const storedPhone = normalizeSimulatorPhone(savedPm.walletNumber);
+        if (storedPhone) {
+          simulatorPhone = storedPhone;
+        } else {
+          // Legacy saved wallet (pre-SMS-simulator): route to account phone ONLY if last 4 digits match.
+          const accountPhone = await resolveAccountPhone();
+          if (accountPhone && accountPhone.slice(-4) === savedPm.last4) {
+            simulatorPhone = accountPhone;
+          } else {
+            simulatorHint =
+              'This saved wallet was added before SMS Simulator routing was enabled and does not match your account phone. Please remove and re-add the wallet to receive OTPs in the SMS Simulator.';
+          }
+        }
+      } else {
+        // Saved card: route 3DS OTP to payer's account phone (or reservation guest phone fallback)
+        const accountPhone = await resolveAccountPhone();
+        if (accountPhone) {
+          simulatorPhone = accountPhone;
+        }
+      }
     } else if (method === 'card') {
       if (!cardDetails) throw new ValidationError('Card details are required');
       const cleanNum = cardDetails.cardNumber.replace(/\D/g, '');
@@ -250,6 +353,10 @@ export class LocalPaymentProvider implements IPaymentProvider {
       if (brand === 'amex' ? cvvClean.length !== 4 : cvvClean.length !== 3) {
         throw new ValidationError(brand === 'amex' ? 'Amex requires a 4-digit CVV' : 'Valid 3-digit CVV required');
       }
+      const accountPhone = await resolveAccountPhone();
+      if (accountPhone) {
+        simulatorPhone = accountPhone;
+      }
     } else if (['bkash', 'nagad', 'rocket', 'upay'].includes(method)) {
       if (!walletDetails || !walletDetails.walletNumber) {
         throw new ValidationError(`Mobile number is required for ${method.toUpperCase()}`);
@@ -258,6 +365,7 @@ export class LocalPaymentProvider implements IPaymentProvider {
         throw new ValidationError('Please enter a valid Bangladeshi mobile number (e.g. 01712345678)');
       }
       walletNumber = normalizeBdWalletPhone(walletDetails.walletNumber);
+      simulatorPhone = normalizeSimulatorPhone(walletDetails.walletNumber) || undefined;
     } else if (method === 'wallet') {
       // In-app wallet balance check
       const profile = await CustomerProfile.findOne({ userId });
@@ -273,12 +381,14 @@ export class LocalPaymentProvider implements IPaymentProvider {
 
     const requiresOtp = ['bkash', 'nagad', 'rocket', 'upay', 'card'].includes(method);
     let otp: string | undefined;
+    let otpHash: string | undefined;
     let otpExpiresAt: Date | undefined;
     let resendCooldownUntil: Date | undefined;
 
     if (requiresOtp) {
       otp = this.generateOtp();
-      otpExpiresAt = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes OTP TTL
+      otpHash = hashPaymentOtp(sessionId, otp);
+      otpExpiresAt = new Date(Date.now() + PAYMENT_OTP_TTL_MS); // 3 minutes OTP TTL
       resendCooldownUntil = new Date(Date.now() + 60 * 1000); // 60 seconds cooldown
     }
 
@@ -296,7 +406,7 @@ export class LocalPaymentProvider implements IPaymentProvider {
       currency,
       method,
       status: requiresOtp ? 'otp_required' : 'pending',
-      otp,
+      otpHash,
       otpExpiresAt,
       otpAttempts: 0,
       maxOtpAttempts: 3,
@@ -307,13 +417,28 @@ export class LocalPaymentProvider implements IPaymentProvider {
         cardHolder: cardHolder || undefined,
         expiry: expiry || undefined,
         walletNumber: walletNumber || undefined,
+        simulatorPhone: simulatorPhone || undefined,
       },
       expiresAt,
     });
 
-    if (requiresOtp && otp) {
+    if (requiresOtp && otp && otpExpiresAt) {
       const recipient = walletNumber || `${brand.toUpperCase()} ****${last4}`;
       this.logDevOtp(sessionId, recipient, otp, amount, method);
+
+      if (simulatorPhone) {
+        smsSimulatorService.pushPaymentOtp({
+          phoneNumber: simulatorPhone,
+          sender: getSmsSenderLabel(method),
+          text: formatSimulatedOtpSmsText(method, otp, amount, currency),
+          otp,
+          amount,
+          currency,
+          method,
+          sessionId,
+          expiresAt: otpExpiresAt,
+        });
+      }
     }
 
     return {
@@ -326,6 +451,7 @@ export class LocalPaymentProvider implements IPaymentProvider {
       otpExpiresAt,
       resendCooldownSeconds: requiresOtp ? 60 : undefined,
       maskedDetails: session.paymentDetails as Record<string, string>,
+      ...(simulatorHint ? { simulatorHint } : {}),
     };
   }
 
@@ -357,7 +483,7 @@ export class LocalPaymentProvider implements IPaymentProvider {
       throw new ValidationError('Maximum OTP verification attempts exceeded. Please restart payment.');
     }
 
-    if (!session.otp || session.otp !== inputOtp.trim()) {
+    if (!session.otpHash || !verifyPaymentOtpHash(session.sessionId, inputOtp, session.otpHash)) {
       session.otpAttempts += 1;
       const attemptsLeft = session.maxOtpAttempts - session.otpAttempts;
       if (attemptsLeft <= 0) {
@@ -372,8 +498,9 @@ export class LocalPaymentProvider implements IPaymentProvider {
       );
     }
 
-    // OTP verified: transition to processing
+    // OTP verified: transition to processing and clear hash
     session.status = 'processing';
+    session.otpHash = undefined;
     await session.save();
 
     return {
@@ -401,14 +528,38 @@ export class LocalPaymentProvider implements IPaymentProvider {
     }
 
     const newOtp = this.generateOtp();
-    session.otp = newOtp;
-    session.otpExpiresAt = new Date(Date.now() + 3 * 60 * 1000);
+    const newOtpExpiresAt = new Date(Date.now() + PAYMENT_OTP_TTL_MS);
+    session.otpHash = hashPaymentOtp(session.sessionId, newOtp);
+    session.otpExpiresAt = newOtpExpiresAt;
     session.resendCooldownUntil = new Date(Date.now() + 60 * 1000);
     session.otpAttempts = 0;
     await session.save();
 
     const recipient = session.paymentDetails?.walletNumber || `Card ****${session.paymentDetails?.last4 || ''}`;
     this.logDevOtp(session.sessionId, recipient, newOtp, session.amount, session.method);
+
+    const simulatorPhone =
+      session.paymentDetails?.simulatorPhone ||
+      normalizeSimulatorPhone(session.paymentDetails?.walletNumber) ||
+      undefined;
+    if (simulatorPhone) {
+      smsSimulatorService.pushPaymentOtp({
+        phoneNumber: simulatorPhone,
+        sender: getSmsSenderLabel(session.method),
+        text: formatSimulatedOtpSmsText(
+          session.method,
+          newOtp,
+          session.amount,
+          session.currency,
+        ),
+        otp: newOtp,
+        amount: session.amount,
+        currency: session.currency,
+        method: session.method,
+        sessionId: session.sessionId,
+        expiresAt: newOtpExpiresAt,
+      });
+    }
 
     return {
       success: true,

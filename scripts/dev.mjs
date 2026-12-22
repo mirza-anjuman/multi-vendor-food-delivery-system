@@ -71,9 +71,9 @@ const getDevCommand = (target) => {
     };
   }
 
-  const frontendCommand = `npm run dev -- --port ${target.port} --strictPort`;
-  const commandText =
-    target.name === 'frontend' ? frontendCommand : 'npm run dev';
+  const viteCommand = `npm run dev -- --port ${target.port} --strictPort`;
+  const isViteApp = target.name === 'frontend' || target.name === 'sms-simulator';
+  const commandText = isViteApp ? viteCommand : 'npm run dev';
 
   if (process.platform === 'win32') {
     return {
@@ -82,7 +82,7 @@ const getDevCommand = (target) => {
     };
   }
 
-  if (target.name === 'frontend') {
+  if (isViteApp) {
     return {
       command: 'npm',
       args: ['run', 'dev', '--', '--port', String(target.port), '--strictPort'],
@@ -120,6 +120,16 @@ const targets = [
     color: ANSI.magenta,
     port: toPort(process.env.FRONTEND_PORT, 5173),
   },
+  ...(existsSync(path.resolve('sms-simulator', 'package.json'))
+    ? [
+        {
+          name: 'sms-simulator',
+          cwd: 'sms-simulator',
+          color: ANSI.yellow,
+          port: toPort(process.env.SMS_SIMULATOR_PORT, 5175),
+        },
+      ]
+    : []),
 ];
 
 if (!mlPythonBin) {

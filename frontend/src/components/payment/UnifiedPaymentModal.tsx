@@ -623,6 +623,7 @@ export const UnifiedPaymentModal: React.FC<UnifiedPaymentModalProps> = ({
               onResend={handleResendOtp}
               devOtpCode={session?.devOtpCode}
               devOtpNotice={session?.devOtpNotice}
+              simulatorHint={session?.simulatorHint}
               error={otpError}
             />
           )}

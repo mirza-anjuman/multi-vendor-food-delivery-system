@@ -18,3 +18,19 @@ This document records technical and product decisions made during autonomous exe
 - **Group Orders (`GroupCart`)**: Kept strictly ASAP-only because collaborative split-bill carts enforce a 15-minute payment deadline.
 - **Durable `refundPending` & Atomic Release Worker**: Cancelled paid orders atomically persist `refundPending: true`, invoke `processPendingRefundForOrder`, and are retried by `scheduledOrderScheduler` (plus startup `paymentProvider.recoverPendingRefunds`) until completed, with zero double refunds guaranteed by atomic `PaymentTransaction.claimRefund` + `CustomerProfile.appliedRefundIds`.
 - **Standalone MongoDB Catch-Up**: Release worker uses atomic `Order.findOneAndUpdate` claims on startup and every 30s; unpaid online orders at release time are auto-cancelled, and orders more than 60 min past `scheduledFor` (e.g. prolonged outage) are auto-cancelled with `refundPending: true`.
+
+---
+
+## Phase 4 — SMS Simulator & Payment OTP Hardening
+
+### 4.1 Hashed Payment OTPs in MongoDB
+- **Decision:** Replaced plaintext `PaymentSession.otp` with HMAC-SHA256 `PaymentSession.otpHash` (verified with `crypto.timingSafeEqual` and cleared upon verification) and upgraded OTP generation from `Math.random()` to `crypto.randomInt(100000, 1000000)`.
+- **Rationale:** Satisfies the security requirement that plaintext OTPs are never persisted in MongoDB while preserving `LocalPaymentProvider.logDevOtp` terminal logging for local testing.
+
+### 4.2 Dedicated `/sms-simulator` Socket.IO Namespace
+- **Decision:** Mounted the SMS simulator's real-time Socket.IO stream on a dedicated `/sms-simulator` namespace gated by `SMS_SIMULATOR_ENABLED=true` and `SMS_SIMULATOR_ACCESS_CODE` (`crypto.timingSafeEqual`), completely separate from the main application's JWT-authenticated root namespace.
+- **Rationale:** Keeps the main Socket.IO server's JWT authentication untouched while allowing the standalone SMS simulator web app (default port `5175`) to receive live `sms:new` pushes on both desktop and real mobile browsers.
+
+### 4.3 Legacy Saved Wallet Routing & Hint
+- **Decision:** Newly auto-saved mobile wallets persist their normalized `walletNumber` on `CustomerProfile.paymentMethods`. For legacy saved wallets without a stored `walletNumber`, the provider routes to the customer's account phone ONLY if its last 4 digits match `savedPm.last4`; otherwise it skips the simulator push and returns `simulatorHint` prompting the customer to remove and re-add the wallet.
+- **Rationale:** Prevents accidentally delivering simulated OTPs to an unrelated phone number when a customer has an older saved wallet on file.

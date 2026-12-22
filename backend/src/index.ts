@@ -19,7 +19,7 @@ const app: Express = express();
 app.set('trust proxy', 1);
 
 // ── CORS (must be before other middleware) ──────────────────────
-const allowedOrigins = (
+const baseAllowedOrigins = (
   process.env.CORS_ALLOWED_ORIGINS ||
   process.env.FRONTEND_URL ||
   'http://localhost:5173'
@@ -27,6 +27,11 @@ const allowedOrigins = (
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
+
+const smsSimulatorOrigin = (process.env.SMS_SIMULATOR_URL || 'http://localhost:5175').trim();
+const allowedOrigins = Array.from(
+  new Set([...baseAllowedOrigins, ...(smsSimulatorOrigin ? [smsSimulatorOrigin] : [])]),
+);
 
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
@@ -120,12 +125,14 @@ import { emailScheduler } from './services/email/email-scheduler';
 import { groupOrderScheduler } from './services/group-order/group-order-scheduler';
 import { scheduledOrderScheduler } from './services/order/scheduled-order.scheduler';
 import { paymentProvider } from './services/payment/payment.provider';
+import { smsSimulatorService } from './services/sms-simulator/sms-simulator.service';
 
 validateEmailConfig();
 emailWorker.start(10000);
 emailScheduler.start(15 * 60 * 1000);
 groupOrderScheduler.start(5000);
 scheduledOrderScheduler.start(30 * 1000);
+smsSimulatorService.startExpirySweep(30 * 1000);
 // Recover any wallet refunds interrupted mid-flight before a restart
 paymentProvider.recoverPendingRefunds().catch((err) => {
   console.error('[payment-recovery] Failed to recover pending refunds on startup:', err);

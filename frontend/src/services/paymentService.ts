@@ -60,6 +60,7 @@ export interface PaymentSessionResponse {
   // Dev-only helper returned for test verification
   devOtpCode?: string;
   devOtpNotice?: string;
+  simulatorHint?: string;
 }
 
 export interface VerifyOtpResponse {

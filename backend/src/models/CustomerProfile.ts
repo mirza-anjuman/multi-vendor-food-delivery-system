@@ -21,6 +21,7 @@ const paymentMethodSchema = new Schema<IPaymentMethod>(
     provider: { type: String, required: true },
     token: { type: String, required: true },
     last4: { type: String, required: true },
+    walletNumber: { type: String },
     isDefault: { type: Boolean, default: false },
     expiryMonth: { type: Number },
     expiryYear: { type: Number },
