@@ -1,15 +1,15 @@
 {
-  "model_version": "hybrid-als-tfidf-20261222071738",
-  "trained_at_utc": "2026-12-22T07:17:38.653051+00:00",
+  "model_version": "hybrid-als-tfidf-20261222073043",
+  "trained_at_utc": "2026-12-22T07:30:43.613371+00:00",
   "algorithm": "Hybrid Implicit ALS (Hu-Koren-Volinsky 2008) + TF-IDF Cosine Similarity",
   "hyperparameters": {
     "als_factors": 32,
     "als_regularization": 0.15,
     "als_alpha": 15.0,
     "als_iterations": 12,
-    "weight_als": 0.5,
-    "weight_tfidf": 0.35,
-    "weight_popularity": 0.15
+    "weight_als": 0.7,
+    "weight_tfidf": 0.3,
+    "weight_popularity": 0.0
   },
   "catalog_size": 1660,
   "available_catalog_size": 1660,

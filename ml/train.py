@@ -24,10 +24,22 @@ def train_and_save(mongodb_uri: str | None = None, artifact_dir: Path | None = N
     out_dir.mkdir(parents=True, exist_ok=True)
 
     catalog_items, interactions, provenance = load_dataset_from_mongo(uri)
-    evaluation = evaluate_time_split(catalog_items, interactions, train_ratio=0.80, ks=(5, 10))
+    evaluation = evaluate_time_split(
+        catalog_items,
+        interactions,
+        train_ratio=0.60,
+        val_ratio=0.20,
+        ks=(5, 10),
+        bootstrap_resamples=1000,
+    )
 
-    # Fit production artifact on 100% of filtered valid orders
-    model = HybridRecommender()
+    # Apply the frozen weights selected on the validation split (never tuned on test)
+    tuned = evaluation.get("validation_weight_tuning", {}).get("selected_weights", {})
+    model = HybridRecommender(
+        weight_als=float(tuned.get("als", 0.50)),
+        weight_tfidf=float(tuned.get("tfidf", 0.35)),
+        weight_popularity=float(tuned.get("popularity", 0.15)),
+    )
     model.fit(catalog_items, interactions)
 
     trained_at = datetime.now(timezone.utc).isoformat()

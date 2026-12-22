@@ -49,6 +49,12 @@ def _build_fixture_data() -> tuple[list[CatalogItem], list[OrderInteraction]]:
         u_biryani = f"u{(day % 5) + 6}"
         orders.append(OrderInteraction(f"o{idx}", f"SEED-{idx}", u_biryani, "r2", ["i5", "i6"], ts + timedelta(hours=2), True))
         idx += 1
+        # In the final days, include novel items so novel-only evaluation has unseen ground truth
+        if day >= 16:
+            orders.append(OrderInteraction(f"o{idx}", f"SEED-{idx}", u_burger, "r1", ["i4"], ts + timedelta(hours=3), True))
+            idx += 1
+            orders.append(OrderInteraction(f"o{idx}", f"SEED-{idx}", u_biryani, "r2", ["i7"], ts + timedelta(hours=4), True))
+            idx += 1
     return items, orders
 
 
@@ -99,15 +105,23 @@ def test_hybrid_model_recommendations_and_cold_start():
 
 def test_time_based_evaluation_reports_metrics():
     items, orders = _build_fixture_data()
-    report = evaluate_time_split(items, orders, train_ratio=0.80, ks=(5, 10))
-    assert report["split_method"] == "chronological_time_based"
-    assert report["train_orders"] == int(len(orders) * 0.80)
-    assert report["test_orders"] == len(orders) - report["train_orders"]
-    for model_name in ("popularity", "als", "tfidf", "hybrid"):
-        metrics = report["all_users_metrics"]["models"][model_name]
-        for key in ("precision@5", "recall@5", "ndcg@5", "hit_rate@5", "ndcg@10"):
-            assert key in metrics
-            assert 0.0 <= metrics[key] <= 1.0
+    report = evaluate_time_split(
+        items, orders, train_ratio=0.60, val_ratio=0.20, ks=(5, 10), bootstrap_resamples=100
+    )
+    assert report["split_method"] == "chronological_train_val_test"
+    assert report["train_orders"] + report["val_orders"] + report["test_orders"] == len(orders)
+    assert "selected_weights" in report["validation_weight_tuning"]
+    assert len(report["validation_weight_tuning"]["trials"]) >= 5
+    for mode_key in ("test_metrics_repeat_allowed", "test_metrics_novel_only_seen_filtered"):
+        models_dict = report[mode_key]["all_users"]["models"]
+        for model_name in ("random", "popularity", "als", "tfidf", "hybrid"):
+            metrics = models_dict[model_name]
+            for key in ("precision@5", "recall@5", "ndcg@5", "hit_rate@5", "total_hits@10", "users_with_hit@10", "ndcg@10"):
+                assert key in metrics
+            assert len(metrics["ndcg@10_ci95"]) == 2
+            assert metrics["ndcg@10_ci95"][0] <= metrics["ndcg@10_ci95"][1]
+    assert "empirical_item_pairings_attribution" in report["complementary_ranking_attribution"]
+    assert "empirical_checkout_attribution" in report["complementary_ranking_attribution"]
 
 
 def test_api_key_enforcement_and_endpoints(monkeypatch: pytest.MonkeyPatch):

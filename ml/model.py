@@ -285,6 +285,7 @@ class HybridRecommender:
         self.user_id_to_idx: dict[str, int] = {}
         self.user_history: dict[str, list[int]] = {}
         self.item_order_counts: np.ndarray = np.zeros(0, dtype=np.float32)
+        self.pure_popularity_scores: np.ndarray = np.zeros(0, dtype=np.float32)
         self.popularity_scores: np.ndarray = np.zeros(0, dtype=np.float32)
         self.co_occurrence: dict[int, dict[int, int]] = {}
         self.item_searchable_text: list[str] = []
@@ -345,7 +346,10 @@ class HybridRecommender:
         self.item_order_counts = item_counts
         self.co_occurrence = {k: dict(v) for k, v in co_occ.items()}
 
-        # Popularity score: log1p(order_count) + gentle catalog isPopular & rating prior
+        # Pure order-frequency popularity (used for unbiased popularity baseline)
+        self.pure_popularity_scores = _minmax_scale(np.log1p(item_counts))
+
+        # Popularity score with gentle catalog prior for cold-start serving
         pop_raw = np.log1p(item_counts)
         for idx, it in enumerate(self.items):
             if it.is_popular:
@@ -401,7 +405,7 @@ class HybridRecommender:
             return np.zeros(0, dtype=np.float32)
 
         if mode == "popularity":
-            return self.popularity_scores.copy()
+            return self.pure_popularity_scores.copy()
 
         is_warm_user = bool(user_id and user_id in self.user_id_to_idx)
         als_norm = np.zeros(n_items, dtype=np.float32)
@@ -414,18 +418,18 @@ class HybridRecommender:
             tfidf_norm = _minmax_scale(self.content.score_user_profile(hist))
 
         if mode == "als":
-            return als_norm if is_warm_user else self.popularity_scores.copy()
+            return als_norm if is_warm_user else self.pure_popularity_scores.copy()
         if mode == "tfidf":
-            return tfidf_norm if is_warm_user else self.popularity_scores.copy()
+            return tfidf_norm if is_warm_user else self.pure_popularity_scores.copy()
 
-        # Hybrid: warm users blend ALS + TF-IDF + popularity; cold-start falls back smoothly
+        # Hybrid: warm users blend ALS + TF-IDF + pure popularity; cold-start falls back smoothly
         if is_warm_user:
             return (
                 self.weight_als * als_norm
                 + self.weight_tfidf * tfidf_norm
-                + self.weight_popularity * self.popularity_scores
+                + self.weight_popularity * self.pure_popularity_scores
             ).astype(np.float32)
-        return self.popularity_scores.copy()
+        return self.pure_popularity_scores.copy()
 
     def recommend_for_user(
         self,
@@ -600,12 +604,13 @@ class HybridRecommender:
                     match_reason=reason,
                     is_same_restaurant=bool(same_rest[idx] > 0.5),
                     components={
-                        "als_item": round(float(als_item_sim[idx]), 4),
-                        "als_user": round(float(user_als[idx]), 4),
-                        "tfidf": round(float(tfidf_sim[idx]), 4),
-                        "co_occurrence": round(float(co_scores[idx]), 4),
-                        "complementary": round(float(comp_bonus[idx]), 4),
-                        "popularity": round(float(self.popularity_scores[idx]), 4),
+                        "same_restaurant_rule": round(float(0.30 * same_rest[idx]), 4),
+                        "category_rule": round(float(0.22 * comp_bonus[idx]), 4),
+                        "als_item": round(float(0.18 * als_item_sim[idx]), 4),
+                        "als_user": round(float((0.10 * user_als[idx]) if is_warm_user else 0.0), 4),
+                        "co_occurrence": round(float(0.12 * co_scores[idx]), 4),
+                        "tfidf": round(float(0.08 * tfidf_sim[idx]), 4),
+                        "popularity": round(float(0.10 * self.popularity_scores[idx]), 4),
                     },
                 )
             )
@@ -728,12 +733,13 @@ class HybridRecommender:
                         match_reason=reason,
                         is_same_restaurant=is_same,
                         components={
-                            "als_item": round(float(als_agg[idx]), 4),
-                            "als_user": round(float(user_als[idx]), 4),
-                            "tfidf": round(float(tfidf_agg[idx]), 4),
-                            "co_occurrence": round(float(co_agg[idx]), 4),
-                            "complementary": round(float(comp_bonus[idx]), 4),
-                            "popularity": round(float(self.popularity_scores[idx]), 4),
+                            "same_restaurant_rule": round(float(0.40 * same_rest[idx]), 4),
+                            "category_rule": round(float(0.22 * comp_bonus[idx]), 4),
+                            "als_item": round(float(0.14 * als_agg[idx]), 4),
+                            "als_user": round(float((0.08 * user_als[idx]) if is_warm_user else 0.0), 4),
+                            "co_occurrence": round(float(0.10 * co_agg[idx]), 4),
+                            "tfidf": round(float(0.06 * tfidf_agg[idx]), 4),
+                            "popularity": round(float(0.10 * self.popularity_scores[idx]), 4),
                         },
                     )
                 )
