@@ -5,7 +5,7 @@
  * 1. Bangladesh phone normalization (01XXXXXXXXX, 8801XXXXXXXXX, +8801XXXXXXXXX)
  * 2. Message TTL expiry & automatic pruning
  * 3. Disabled mode (SMS_SIMULATOR_ENABLED=false)
- * 4. Access code verification (wrong/missing -> 401, valid -> 200) + rate limiting (429)
+ * 4. Phone validation (missing/invalid -> 400, valid -> 200) + rate limiting (429)
  * 5. Zero plaintext OTP persisted in MongoDB PaymentSession (HMAC-SHA256 otpHash only)
  * 6. Approved routing rules including legacy saved wallet last4 match vs mismatch hint
  * 7. Auth & password-reset tokens never leak into the SMS simulator
@@ -56,11 +56,9 @@ async function startTestServer(routerOpts?: { rateLimitMax?: number; rateLimitWi
 }
 
 let savedEnabled: string | undefined;
-let savedAccessCode: string | undefined;
 
 before(async () => {
   savedEnabled = process.env.SMS_SIMULATOR_ENABLED;
-  savedAccessCode = process.env.SMS_SIMULATOR_ACCESS_CODE;
   assertLocalTestDb(TEST_MONGO_URI);
   await mongoose.connect(TEST_MONGO_URI);
 });
@@ -69,8 +67,6 @@ after(async () => {
   smsSimulatorService.clearAll();
   if (savedEnabled === undefined) delete process.env.SMS_SIMULATOR_ENABLED;
   else process.env.SMS_SIMULATOR_ENABLED = savedEnabled;
-  if (savedAccessCode === undefined) delete process.env.SMS_SIMULATOR_ACCESS_CODE;
-  else process.env.SMS_SIMULATOR_ACCESS_CODE = savedAccessCode;
 
   await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
@@ -79,7 +75,6 @@ after(async () => {
 beforeEach(async () => {
   smsSimulatorService.clearAll();
   process.env.SMS_SIMULATOR_ENABLED = 'true';
-  process.env.SMS_SIMULATOR_ACCESS_CODE = 'sim-secret-code-99';
   await Promise.all([
     User.deleteMany({}),
     CustomerProfile.deleteMany({}),
@@ -140,7 +135,7 @@ test('messages expire cleanly at OTP TTL and are pruned from memory', async () =
   assert.equal(smsSimulatorService.getMessagesForPhone('01811223344', now + 3_000).length, 0);
 });
 
-test('HTTP API enforces disabled mode, access code, phone validation, and rate limits', async () => {
+test('HTTP API enforces disabled mode, phone validation, and rate limits', async () => {
   const { baseUrl, close } = await startTestServer({ rateLimitMax: 4, rateLimitWindowMs: 60_000 });
   try {
     // 1. Disabled mode
@@ -163,13 +158,10 @@ test('HTTP API enforces disabled mode, access code, phone validation, and rate l
     const statusBody = (await statusDisabled.json()) as { data: { enabled: boolean } };
     assert.equal(statusBody.data.enabled, false);
 
-    const reqDisabled = await fetch(
-      `${baseUrl}/api/sms-simulator/messages?phone=01712345678`,
-      { headers: { 'X-Simulator-Access-Code': 'sim-secret-code-99' } },
-    );
+    const reqDisabled = await fetch(`${baseUrl}/api/sms-simulator/messages?phone=01712345678`);
     assert.equal(reqDisabled.status, 403);
 
-    // Re-enable for auth/lookup/rate-limit checks
+    // Re-enable for phone lookup/rate-limit checks
     process.env.SMS_SIMULATOR_ENABLED = 'true';
     smsSimulatorService.pushPaymentOtp({
       phoneNumber: '01712345678',
@@ -183,25 +175,16 @@ test('HTTP API enforces disabled mode, access code, phone validation, and rate l
       expiresAt: new Date(Date.now() + 180_000),
     });
 
-    // 2. Wrong access code -> 401
-    const wrongCode = await fetch(
-      `${baseUrl}/api/sms-simulator/messages?phone=01712345678`,
-      { headers: { 'X-Simulator-Access-Code': 'wrong-code' } },
-    );
-    assert.equal(wrongCode.status, 401);
+    // 2. Missing phone -> 400
+    const missingPhone = await fetch(`${baseUrl}/api/sms-simulator/messages`);
+    assert.equal(missingPhone.status, 400);
 
-    // 3. Invalid phone with valid access code -> 400
-    const badPhone = await fetch(
-      `${baseUrl}/api/sms-simulator/messages?phone=invalid-phone`,
-      { headers: { 'X-Simulator-Access-Code': 'sim-secret-code-99' } },
-    );
+    // 3. Invalid phone -> 400
+    const badPhone = await fetch(`${baseUrl}/api/sms-simulator/messages?phone=invalid-phone`);
     assert.equal(badPhone.status, 400);
 
-    // 4. Valid access code + 8801 format -> 200 with OTP
-    const okRes = await fetch(
-      `${baseUrl}/api/sms-simulator/messages?phone=8801712345678`,
-      { headers: { 'X-Simulator-Access-Code': 'sim-secret-code-99' } },
-    );
+    // 4. Valid 8801 format (phone only, no access code) -> 200 with OTP
+    const okRes = await fetch(`${baseUrl}/api/sms-simulator/messages?phone=8801712345678`);
     assert.equal(okRes.status, 200);
     const okBody = (await okRes.json()) as {
       data: { phoneNumber: string; notice: string; messages: Array<{ otp: string }> };
@@ -211,10 +194,7 @@ test('HTTP API enforces disabled mode, access code, phone validation, and rate l
     assert.equal(okBody.data.messages[0].otp, '778899');
 
     // 5. Rate limit triggers 429 after 4 requests (requests above already consumed 4 hits!)
-    const rateLimited = await fetch(
-      `${baseUrl}/api/sms-simulator/messages?phone=01712345678`,
-      { headers: { 'X-Simulator-Access-Code': 'sim-secret-code-99' } },
-    );
+    const rateLimited = await fetch(`${baseUrl}/api/sms-simulator/messages?phone=01712345678`);
     assert.equal(rateLimited.status, 429);
   } finally {
     await close();

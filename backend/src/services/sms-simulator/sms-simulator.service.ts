@@ -8,7 +8,7 @@
  * Hard security boundaries:
  * - Never persists plaintext OTPs to MongoDB or disk.
  * - Never receives auth, email-verification, or password-reset tokens.
- * - Disabled unless SMS_SIMULATOR_ENABLED=true AND SMS_SIMULATOR_ACCESS_CODE is set.
+ * - Disabled unless SMS_SIMULATOR_ENABLED=true.
  */
 import crypto from 'crypto';
 import { normalizeBdPhoneNumber } from '../../utils/phone.util';
@@ -64,25 +64,7 @@ export function normalizeSimulatorPhone(raw: string | undefined | null): string 
 
 export function isSmsSimulatorEnabled(): boolean {
   const flag = (process.env.SMS_SIMULATOR_ENABLED || '').trim().toLowerCase();
-  const code = (process.env.SMS_SIMULATOR_ACCESS_CODE || '').trim();
-  return flag === 'true' && code.length > 0;
-}
-
-export function verifySmsSimulatorAccessCode(candidate: string | undefined | null): boolean {
-  if (!isSmsSimulatorEnabled()) return false;
-  if (!candidate || typeof candidate !== 'string') return false;
-
-  const expected = (process.env.SMS_SIMULATOR_ACCESS_CODE || '').trim();
-  const provided = candidate.trim();
-  if (!expected || !provided) return false;
-
-  const expectedBuf = Buffer.from(expected, 'utf8');
-  const providedBuf = Buffer.from(provided, 'utf8');
-  if (expectedBuf.length !== providedBuf.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+  return flag === 'true';
 }
 
 class SmsSimulatorService {

@@ -28,7 +28,7 @@ This document records technical and product decisions made during autonomous exe
 - **Rationale:** Satisfies the security requirement that plaintext OTPs are never persisted in MongoDB while preserving `LocalPaymentProvider.logDevOtp` terminal logging for local testing.
 
 ### 4.2 Dedicated `/sms-simulator` Socket.IO Namespace
-- **Decision:** Mounted the SMS simulator's real-time Socket.IO stream on a dedicated `/sms-simulator` namespace gated by `SMS_SIMULATOR_ENABLED=true` and `SMS_SIMULATOR_ACCESS_CODE` (`crypto.timingSafeEqual`), completely separate from the main application's JWT-authenticated root namespace.
+- **Decision:** Mounted the SMS simulator's real-time Socket.IO stream on a dedicated `/sms-simulator` namespace gated by `SMS_SIMULATOR_ENABLED=true`, completely separate from the main application's JWT-authenticated root namespace, requiring only a valid Bangladesh phone number to open an inbox.
 - **Rationale:** Keeps the main Socket.IO server's JWT authentication untouched while allowing the standalone SMS simulator web app (default port `5175`) to receive live `sms:new` pushes on both desktop and real mobile browsers.
 
 ### 4.3 Legacy Saved Wallet Routing & Hint
@@ -45,4 +45,4 @@ This document records technical and product decisions made during autonomous exe
 
 ### 5.2 SMS Simulator Disabled by Default in Production
 - **Decision:** Placed `sms-simulator` behind an opt-in Docker Compose profile (`simulator`) and defaulted `SMS_SIMULATOR_ENABLED=false` in `.env.prod.example` and `aws-vps-deploy.yml`.
-- **Rationale:** Prevents exposing a simulated payment OTP viewer in real production environments unless intentionally enabled with an access code for supervised demonstrations.
+- **Rationale:** Prevents exposing a simulated payment OTP viewer in real production environments unless intentionally enabled for demonstrations.

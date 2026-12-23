@@ -12,7 +12,6 @@ import {
   isSmsSimulatorEnabled,
   normalizeSimulatorPhone,
   smsSimulatorService,
-  verifySmsSimulatorAccessCode,
 } from './services/sms-simulator/sms-simulator.service';
 
 // ── Module-level singleton ────────────────────────────────────
@@ -291,17 +290,11 @@ export const initSocket = (server: HTTPServer): SocketServer => {
   });
 
   // ── Dedicated SMS Simulator Namespace (/sms-simulator) ────────
-  // Isolated from main app JWT socket auth and gated by SMS_SIMULATOR_ACCESS_CODE.
+  // Isolated from main app JWT socket auth and gated by SMS_SIMULATOR_ENABLED=true.
   const smsNs = io.of('/sms-simulator');
-  smsNs.use((socket: Socket, next) => {
+  smsNs.use((_socket: Socket, next) => {
     if (!isSmsSimulatorEnabled()) {
       return next(new Error('SMS simulator is disabled'));
-    }
-    const accessCode =
-      (socket.handshake.auth?.accessCode as string | undefined) ||
-      (socket.handshake.query?.accessCode as string | undefined);
-    if (!verifySmsSimulatorAccessCode(accessCode)) {
-      return next(new Error('Invalid SMS simulator access code'));
     }
     return next();
   });

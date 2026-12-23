@@ -2,8 +2,8 @@
  * Phase 4 — Cross-Browser Playwright E2E Verification for SMS Simulator + Checkout Payment
  *
  * Proves the complete live flow using TWO separate browser contexts:
- *  - Context B (Mobile 390x844): Opens the SMS Simulator, verifies disclaimer & wrong-code
- *    rejection, connects with alternate phone format `8801712345678` + access code.
+ *  - Context B (Mobile 390x844): Opens the SMS Simulator, verifies disclaimer & invalid-phone
+ *    rejection, and connects using only the phone number (`8801712345678`).
  *  - Context A (Desktop 1280x800): Logs into FoodRush, adds a dish to cart, checks out with
  *    bKash using local format `01712345678`, triggering a live OTP over Socket.IO.
  *  - Context B receives the OTP live (no page reload!) with lock-screen notification, sender,
@@ -30,7 +30,6 @@ const SIM_PORT = 5195;
 const API_URL = `http://127.0.0.1:${BACKEND_PORT}`;
 const APP_URL = `http://127.0.0.1:${FRONTEND_PORT}`;
 const SIM_URL = `http://127.0.0.1:${SIM_PORT}`;
-const ACCESS_CODE = 'e2e-sim-code-2026';
 const TEST_DB_URI = 'mongodb://127.0.0.1:27017/food-delivery-playwright-sms-e2e';
 
 const CUSTOMER_EMAIL = 'sms-e2e-customer@example.com';
@@ -254,7 +253,6 @@ async function run() {
         SMS_SIMULATOR_URL: SIM_URL,
         CORS_ALLOWED_ORIGINS: `${APP_URL},${SIM_URL}`,
         SMS_SIMULATOR_ENABLED: 'true',
-        SMS_SIMULATOR_ACCESS_CODE: ACCESS_CODE,
         PAYMENT_OTP_HMAC_SECRET: 'e2e-otp-hmac-secret-key-min-32-chars',
         EMAIL_MODE: 'sandbox',
         ML_SERVICE_ENABLED: 'false',
@@ -307,15 +305,14 @@ async function run() {
       `Expected simulator disclaimer banner, got: ${disclaimerText}`,
     );
 
-    // Verify wrong access code fails cleanly
-    await simPage.getByTestId('phone-input').fill(WALLET_880);
-    await simPage.getByTestId('access-code-input').fill('wrong-access-code');
+    // Verify invalid phone number fails cleanly
+    await simPage.getByTestId('phone-input').fill('12345');
     await simPage.getByTestId('connect-button').click();
     await simPage.getByTestId('simulator-error').waitFor({ state: 'visible', timeout: 8_000 });
-    console.log('   PASS: Wrong access code rejected in UI.');
+    console.log('   PASS: Invalid phone number rejected in UI.');
 
-    // Connect with alternate format `8801712345678` + valid access code
-    await simPage.getByTestId('access-code-input').fill(ACCESS_CODE);
+    // Connect with alternate format `8801712345678` (phone number only)
+    await simPage.getByTestId('phone-input').fill(WALLET_880);
     await simPage.getByTestId('connect-button').click();
     await simPage.getByTestId('active-phone').waitFor({ state: 'visible', timeout: 10_000 });
     const displayedPhone = (await simPage.getByTestId('active-phone').textContent())?.trim();

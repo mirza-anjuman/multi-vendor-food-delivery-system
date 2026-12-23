@@ -34,7 +34,7 @@ This document lists the exact manual steps required to provision an AWS EC2 / Li
    - `DELIVERY_QUOTE_SECRET`
    - `PAYMENT_OTP_HMAC_SECRET`
    - `ML_INTERNAL_API_KEY`
-6. Set `FRONTEND_URL` and `CORS_ALLOWED_ORIGINS` to your production domain (e.g. `https://foodrush.example.com`) and configure real SMTP credentials (`EMAIL_MODE=smtp`). Leave `SMS_SIMULATOR_ENABLED=false` for production (only enable with a strong `SMS_SIMULATOR_ACCESS_CODE` during supervised demos).
+6. Set `FRONTEND_URL` and `CORS_ALLOWED_ORIGINS` to your production domain (e.g. `https://foodrush.example.com`) and configure real SMTP credentials (`EMAIL_MODE=smtp`). Leave `SMS_SIMULATOR_ENABLED=false` for production (enable only during supervised demos).
 
 ---
 

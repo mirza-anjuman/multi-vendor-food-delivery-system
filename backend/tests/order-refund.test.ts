@@ -141,7 +141,6 @@ async function createRegularOrder(params: {
 
 before(async () => {
   process.env.SMS_SIMULATOR_ENABLED = "true";
-  process.env.SMS_SIMULATOR_ACCESS_CODE = "test-refund-sim-code";
   assertLocalTestDb(TEST_MONGO_URI);
   await mongoose.connect(TEST_MONGO_URI);
 });

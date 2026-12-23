@@ -45,7 +45,6 @@ jobs:
       EMAIL_MODE: sandbox
       ML_SERVICE_ENABLED: "false"
       SMS_SIMULATOR_ENABLED: "true"
-      SMS_SIMULATOR_ACCESS_CODE: deploy-check-sim-code
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

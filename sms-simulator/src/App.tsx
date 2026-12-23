@@ -7,7 +7,6 @@ import {
   Check,
   Clock,
   Copy,
-  KeyRound,
   Lock,
   MessageSquare,
   Phone,
@@ -60,14 +59,11 @@ export default function App() {
     const sp = new URLSearchParams(window.location.search);
     return {
       phone: sp.get('phone') || '',
-      code: sp.get('code') || '',
     };
   }, []);
 
   const [phoneInput, setPhoneInput] = useState(initialParams.phone);
-  const [accessCode, setAccessCode] = useState(initialParams.code);
   const [activePhone, setActivePhone] = useState<string | null>(null);
-  const [activeCode, setActiveCode] = useState<string>('');
   const [messages, setMessages] = useState<SimulatedSmsMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,16 +110,12 @@ export default function App() {
   }, []);
 
   const connectAndLoad = useCallback(
-    async (rawPhone: string, code: string) => {
+    async (rawPhone: string) => {
       const canonical = normalizeBdPhone(rawPhone);
       if (!canonical) {
         setError(
           'Enter a valid Bangladesh mobile number (01XXXXXXXXX, 8801XXXXXXXXX, or +8801XXXXXXXXX).',
         );
-        return;
-      }
-      if (!code.trim()) {
-        setError('Enter the SMS simulator access code.');
         return;
       }
 
@@ -133,11 +125,6 @@ export default function App() {
       try {
         const res = await fetch(
           `${API_BASE_URL}/api/sms-simulator/messages?phone=${encodeURIComponent(canonical)}`,
-          {
-            headers: {
-              'X-Simulator-Access-Code': code.trim(),
-            },
-          },
         );
         const body = (await res.json().catch(() => ({}))) as {
           success?: boolean;
@@ -155,13 +142,11 @@ export default function App() {
 
         const initialMessages = body.data?.messages ?? [];
         setActivePhone(canonical);
-        setActiveCode(code.trim());
         setMessages(initialMessages);
 
         // Open dedicated Socket.IO namespace for live incoming OTPs
         disconnectSocket();
         const sock = io(`${API_BASE_URL}/sms-simulator`, {
-          auth: { accessCode: code.trim() },
           transports: ['websocket', 'polling'],
         });
 
@@ -200,20 +185,20 @@ export default function App() {
     [disconnectSocket, mergeMessage, showNotificationBanner],
   );
 
-  // Auto-connect if ?phone=...&code=... are present in the URL
+  // Auto-connect if ?phone=... is present in the URL
   useEffect(() => {
-    if (initialParams.phone && initialParams.code) {
-      void connectAndLoad(initialParams.phone, initialParams.code);
+    if (initialParams.phone) {
+      void connectAndLoad(initialParams.phone);
     }
     return () => {
       disconnectSocket();
       if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
     };
-  }, [initialParams.phone, initialParams.code, connectAndLoad, disconnectSocket]);
+  }, [initialParams.phone, connectAndLoad, disconnectSocket]);
 
   const handleRefresh = async () => {
-    if (!activePhone || !activeCode) return;
-    await connectAndLoad(activePhone, activeCode);
+    if (!activePhone) return;
+    await connectAndLoad(activePhone);
   };
 
   const handleSwitchNumber = () => {
@@ -370,7 +355,7 @@ export default function App() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void connectAndLoad(phoneInput, accessCode);
+                  void connectAndLoad(phoneInput);
                 }}
                 className="space-y-4"
               >
@@ -405,27 +390,6 @@ export default function App() {
                         : 'Accepts 01XXXXXXXXX, 8801XXXXXXXXX, or +8801XXXXXXXXX'}
                     </p>
                   )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="sim-code"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Simulator Access Code
-                  </label>
-                  <div className="relative">
-                    <KeyRound className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="sim-code"
-                      data-testid="access-code-input"
-                      type="password"
-                      value={accessCode}
-                      onChange={(e) => setAccessCode(e.target.value)}
-                      placeholder="Enter SMS_SIMULATOR_ACCESS_CODE"
-                      className="w-full rounded-xl bg-slate-900 border border-slate-700 pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
-                    />
-                  </div>
                 </div>
 
                 {error && (

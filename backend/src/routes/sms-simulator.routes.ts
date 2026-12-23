@@ -3,8 +3,7 @@
  *
  * Protected by:
  * 1. Explicit opt-in enable flag (SMS_SIMULATOR_ENABLED=true)
- * 2. Constant-time access code header (X-Simulator-Access-Code === SMS_SIMULATOR_ACCESS_CODE)
- * 3. Dedicated rate limiter to prevent enumeration or brute-forcing
+ * 2. Dedicated rate limiter to prevent enumeration or abuse
  */
 import { Request, Response, Router } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -12,7 +11,6 @@ import {
   isSmsSimulatorEnabled,
   normalizeSimulatorPhone,
   smsSimulatorService,
-  verifySmsSimulatorAccessCode,
 } from '../services/sms-simulator/sms-simulator.service';
 
 export function createSmsSimulatorRouter(options?: {
@@ -43,24 +41,12 @@ export function createSmsSimulatorRouter(options?: {
     });
   });
 
-  // Protected inbox lookup for a normalized Bangladesh phone number
+  // Inbox lookup for a normalized Bangladesh phone number
   router.get('/messages', lookupLimiter, (req: Request, res: Response) => {
     if (!isSmsSimulatorEnabled()) {
       res.status(403).json({
         success: false,
         message: 'SMS simulator is disabled on this server',
-      });
-      return;
-    }
-
-    const headerCode =
-      (req.headers['x-simulator-access-code'] as string | undefined) ||
-      (typeof req.query.accessCode === 'string' ? req.query.accessCode : undefined);
-
-    if (!verifySmsSimulatorAccessCode(headerCode)) {
-      res.status(401).json({
-        success: false,
-        message: 'Invalid or missing SMS simulator access code',
       });
       return;
     }

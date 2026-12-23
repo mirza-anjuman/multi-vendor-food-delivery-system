@@ -144,7 +144,6 @@ async function payShareFully(
 
 before(async () => {
   process.env.SMS_SIMULATOR_ENABLED = "true";
-  process.env.SMS_SIMULATOR_ACCESS_CODE = "test-group-order-sim-code";
   assertLocalTestDb(TEST_MONGO_URI);
   process.env.GROUP_MIN_DEADLINE_SECONDS = "1";
   process.env.GROUP_PAYMENT_WINDOW_SECONDS = "60";
